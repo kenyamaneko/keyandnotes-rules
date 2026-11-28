@@ -60,9 +60,10 @@ AUDIT_LOG_ENTRY_TOP_BAR="$(repeat_char '#' "$AUDIT_LOG_BAR_WIDTH")"
 AUDIT_LOG_ENTRY_BOTTOM_BAR="$(repeat_char '=' "$AUDIT_LOG_BAR_WIDTH")"
 AUDIT_LOG_DETAIL_INDENT="$(repeat_char ' ' "$AUDIT_LOG_DETAIL_INDENT_WIDTH")"
 readonly AUDIT_LOG_ENTRY_TOP_BAR AUDIT_LOG_ENTRY_BOTTOM_BAR AUDIT_LOG_DETAIL_INDENT
-readonly VIOLATION_JQ_DEFINITIONS='def is_autofix: .clarity == "obvious" and .fix_safety == "safe";
+readonly VIOLATION_JQ_DEFINITIONS='def is_autofix: .clarity == "obvious";
 def clarity_label: if .clarity == "obvious" then "🟢明白" else "🟡解釈次第" end;
-def safety_label: if .fix_safety == "safe" then "🟢実害なし" else "🔴実害ありうる" end;
+def neglect_risk_label: if .neglect_risk == "low" then "🟢低い" else "🔴高い" end;
+def sort_by_neglect_risk: sort_by(if .neglect_risk == "low" then 1 else 0 end);
 def kind_label: if is_autofix then "自律修正" else "要確認" end;'
 readonly AUDIT_LOG_ENTRY_FORMAT="${VIOLATION_JQ_DEFINITIONS}"'
 {allow: "違反なし (allow)", allow_no_diff: "監査する差分なし (allow)", deny: "自律修正してから再 commit (deny)", ask: "確認が必要 (ask)"} as $decision_labels
@@ -83,7 +84,7 @@ readonly AUDIT_LOG_ENTRY_FORMAT="${VIOLATION_JQ_DEFINITIONS}"'
       + "  ファイル:     \(.file) の \(.line) 行目\n"
       + "  違反したルール: \(.rule)\n"
       + "  明白度:       \(clarity_label)\n"
-      + "  是正の安全性:  \(safety_label)\n"
+      + "  放置のリスク: \(neglect_risk_label)\n"
       + "  該当箇所:     \(.evidence | gsub("\n"; "\n" + $detail_indent))\n"
       + "  理由:         \(.why)\n"
   ] + [$bottom_bar]
@@ -98,7 +99,7 @@ readonly AUDIT_SCHEMA='{
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["file", "line", "rule", "evidence", "why", "clarity", "fix_safety"],
+        "required": ["file", "line", "rule", "evidence", "why", "clarity", "neglect_risk"],
         "additionalProperties": false,
         "properties": {
           "file": {"type": "string"},
@@ -107,7 +108,7 @@ readonly AUDIT_SCHEMA='{
           "evidence": {"type": "string"},
           "why": {"type": "string"},
           "clarity": {"type": "string", "enum": ["obvious", "interpretive"]},
-          "fix_safety": {"type": "string", "enum": ["safe", "harmful"]}
+          "neglect_risk": {"type": "string", "enum": ["low", "high"]}
         }
       }
     }
@@ -215,19 +216,19 @@ overlay は対応する base のルールを上書きする階層です。base �
 
 レビュー方針:
 - 明確なルール違反のみ列挙する。主観的な改善提案・スタイル好みは含めない
-- 各違反は file / line / rule / evidence / why / clarity / fix_safety を埋める。line は違反箇所の行番号 (diff の追加行) を必ず入れる
+- 各違反は file / line / rule / evidence / why / clarity / neglect_risk を埋める。line は違反箇所の行番号 (diff の追加行) を必ず入れる
 - 違反 0 件なら "violations": [] を返す
 - ステージした内容のファイルは ${staged_files_dir} の下にある。Read・Grep・Glob は、「無い」「書かれていない」という違反の記述を探すためだけに使う。その違反は、返す前に、同じファイルの別の場所と参照先のファイルから記述を探し、見つけた記述でルールを満たすときは返さない
 
-各違反を 2 軸で分類してください (hook が「worker が自律修正してよいか」を判定するのに使う):
+各違反を 2 軸で分類してください (hook は clarity で「worker が自律修正してよいか」を判定し、neglect_risk を指摘の表示と並び順に使う):
 - clarity (明白度):
   - "obvious"      = ルール文面に照らして違反が明白で、解釈の余地がない
   - "interpretive" = ルールの解釈次第で違反とみなされ、判断が分かれうる
-- fix_safety (是正の安全性):
-  - "safe"    = 違反を修正しても設計上の実害がない (例: docstring 追加, What コメント削除)
-  - "harmful" = 是正することで設計上の実害が生じうる (例: 公開 API のリネーム, 責務分割による境界変更)
-- 文言の違反 (documentation.md の「整形」「語の選び方」「コード上の名前の書き方」「冗長の排除」「見出しの付け方」。テスト名を除く) は、表現を直すだけで設計に影響しないため、fix_safety は常に "safe"、clarity は規約の文面に当たるなら "obvious" にする。diff だけで確信が持てなくても "interpretive" に倒さない
-- 文言の違反以外で、diff だけでは確信が持てないときは "interpretive" / "harmful" (= 安全側) に倒す。自律修正は明白かつ安全な違反に限定するため
+- neglect_risk (放置のリスク):
+  - "low"  = 違反を直さずにコミットしても、動きや運用に支障が出ない (例: docs コメントが無い, What コメントがある)
+  - "high" = 違反を直さずにコミットすると、動きや運用に支障が出る (例: エラーを握りつぶしている, 必要な設定値が無くて起動に失敗する)
+- 文言の違反 (documentation.md の「整形」「語の選び方」「コード上の名前の書き方」「冗長の排除」「見出しの付け方」。テスト名を除く) は、直さなくても動きや運用に支障が出ないため、neglect_risk は常に "low" にする。clarity は、表現を直すだけで設計に影響しないため、規約の文面に当たるなら "obvious" にする。diff だけで確信が持てなくても "interpretive" に倒さない
+- 文言の違反以外で、diff だけでは clarity に確信が持てないときは "interpretive"、neglect_risk に確信が持てないときは "high" にする。自律修正を明白な違反に限定し、支障が出うる指摘のリスクを低く示さないため
 
 # 適用ルール (target repo: ${repo_name})
 HEADER
@@ -395,7 +396,7 @@ save_auditor_state() {
 }
 
 format_violations() {
-  jq -r "${VIOLATION_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [明白度: \(clarity_label) / 是正の安全性: \(safety_label)]\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"'
+  jq -r "${VIOLATION_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"'
 }
 
 # 確認ダイアログは長い理由の後半を省略するため、指摘ごとの 1 行の一覧を詳細より前に出す。
@@ -535,7 +536,7 @@ if [ -f "$state_file" ]; then
 fi
 audit_unassigned_files
 save_auditor_state
-all_violations=$(printf '%s' "$auditors" | jq -c '[.[].violations[]]') || fail_closed "審査の記録 (${state_file}) から違反を取り出せない。削除してから commit してください。"
+all_violations=$(printf '%s' "$auditors" | jq -c "${VIOLATION_JQ_DEFINITIONS}"' [.[].violations[]] | sort_by_neglect_risk') || fail_closed "審査の記録 (${state_file}) から違反を取り出せない。削除してから commit してください。"
 
 violations_count=$(printf '%s' "$all_violations" | jq 'length')
 if [ "$violations_count" -eq 0 ]; then
@@ -564,14 +565,14 @@ fi
 # auditor は 1 つの diff を一括で判定するため、明白な違反を先に deny で解消させ、残りは再 commit 時に ask で確認する。
 if [ "$autofix_count" -gt 0 ]; then
   reason=$(
-    printf '明白かつ修正に実害のないルール違反 %d 件を検出。principles「ルール違反への対応」に従い、自律修正してから再 commit してください (全文: %s):\n\n' "$autofix_count" "$AUDIT_LOG_FILE"
+    printf '明白なルール違反 %d 件を検出。principles「ルール違反への対応」に従い、自律修正してから再 commit してください (全文: %s):\n\n' "$autofix_count" "$AUDIT_LOG_FILE"
     printf '%s' "$autofix" | format_violation_summary
     printf '\n'
     printf '%s' "$autofix" | format_violations
     if [ "$escalate_count" -gt 0 ]; then
-      printf '\n\n(解釈次第 / 是正に実害ありうる違反 %d 件は、上記修正後の再 commit で別途確認します。今は触れないでください。)' "$escalate_count"
+      printf '\n\n(解釈次第の違反 %d 件は、上記修正後の再 commit で別途確認します。今は触れないでください。)' "$escalate_count"
     fi
-    printf '\n\n検出が false positive だと判断する場合のみ、その理由を添えてユーザに確認してください。%s' "$KN_COMMIT_HANDOFF_BAN"
+    printf '\n\n次のどちらかに当たる指摘は、修正する前にユーザーに確認してください。\n- 直すのに、ユーザーが持つ値、ユーザーの判断や許可、公式の説明で分からない画面や実機の確認が要る指摘。推測で直さないでください。\n- 検出が false positive だと判断する指摘。理由を添えてください。\n\n%s' "$KN_COMMIT_HANDOFF_BAN"
   )
   emit_decision "deny" "$reason"
 fi
