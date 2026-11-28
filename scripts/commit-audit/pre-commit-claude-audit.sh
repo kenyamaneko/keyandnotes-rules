@@ -60,12 +60,12 @@ AUDIT_LOG_ENTRY_TOP_BAR="$(repeat_char '#' "$AUDIT_LOG_BAR_WIDTH")"
 AUDIT_LOG_ENTRY_BOTTOM_BAR="$(repeat_char '=' "$AUDIT_LOG_BAR_WIDTH")"
 AUDIT_LOG_DETAIL_INDENT="$(repeat_char ' ' "$AUDIT_LOG_DETAIL_INDENT_WIDTH")"
 readonly AUDIT_LOG_ENTRY_TOP_BAR AUDIT_LOG_ENTRY_BOTTOM_BAR AUDIT_LOG_DETAIL_INDENT
-readonly VIOLATION_JQ_DEFINITIONS='def is_autofix: .clarity == "obvious";
+readonly FINDING_JQ_DEFINITIONS='def is_autofix: .clarity == "obvious";
 def clarity_label: if .clarity == "obvious" then "🔴明白なルール違反" elif .clarity == "interpretive" then "🟡解釈次第" else "🟢違反なし" end;
 def neglect_risk_label: if .neglect_risk == "low" then "🟢低い" else "🔴高い" end;
 def sort_by_neglect_risk: sort_by(if .neglect_risk == "low" then 1 else 0 end);
 def kind_label: if is_autofix then "自律修正" else "要確認" end;'
-readonly AUDIT_LOG_ENTRY_FORMAT="${VIOLATION_JQ_DEFINITIONS}"'
+readonly AUDIT_LOG_ENTRY_FORMAT="${FINDING_JQ_DEFINITIONS}"'
 {allow: "指摘なし (allow)", allow_no_diff: "監査する差分なし (allow)", deny: "自律修正してから再 commit (deny)", ask: "確認が必要 (ask)"} as $decision_labels
 | sort_by(if is_autofix then 0 else 1 end) as $items
 | ($items | length) as $total
@@ -92,10 +92,10 @@ readonly AUDIT_LOG_ENTRY_FORMAT="${VIOLATION_JQ_DEFINITIONS}"'
 
 readonly AUDIT_SCHEMA='{
   "type": "object",
-  "required": ["violations"],
+  "required": ["findings"],
   "additionalProperties": false,
   "properties": {
-    "violations": {
+    "findings": {
       "type": "array",
       "items": {
         "type": "object",
@@ -117,11 +117,11 @@ readonly AUDIT_SCHEMA='{
 
 # deny の確認ダイアログには要確認の指摘が出ないため、全指摘をログに追記する。
 log_audit_entry() {
-  local decision="$1" repo="$2" violations="$3"
+  local decision="$1" repo="$2" findings="$3"
   mkdir -p "$AUDIT_LOG_DIR" || return 1
   {
     printf '\n\n'
-    printf '%s' "$violations" | jq -r \
+    printf '%s' "$findings" | jq -r \
       --arg decision "$decision" \
       --arg repo "$repo" \
       --arg time "$(date '+%Y-%m-%d %H:%M:%S %z')" \
@@ -217,7 +217,7 @@ overlay は対応する base のルールを上書きする階層です。base �
 レビュー方針:
 - 列挙するのは、ルール違反 (解釈次第のものを含む) と、どのルールにも違反しないが、コミットすると動きや運用に支障が出るものだけにする。後者は、支障が出る箇所と起きることを具体的に示せるものに限る。主観的な改善提案・スタイル好みは含めない
 - 各指摘は file / line / rule / evidence / why / clarity / neglect_risk を埋める。line は指摘する箇所の行番号 (diff の追加行) を必ず入れる
-- 指摘が 0 件なら "violations": [] を返す
+- 指摘が 0 件なら "findings": [] を返す
 - ステージした内容のファイルは ${staged_files_dir} の下にある。Read・Grep・Glob は、「無い」「書かれていない」という違反の記述を探すためだけに使う。その違反は、返す前に、同じファイルの別の場所と参照先のファイルから記述を探し、見つけた記述でルールを満たすときは返さない
 
 各指摘を 2 軸で分類してください (hook は clarity で「worker が自律修正してよいか」を判定し、neglect_risk を指摘の表示と並び順に使う):
@@ -253,7 +253,7 @@ HEADER
 
 build_re_audit_prompt() {
   local delta="$1" assigned_files="$2" changed_lines="$3"
-  printf '前回の審査のあとに、staged の内容が変わりました。同じルールとレビュー方針で、あなたの担当ファイルについて、次の指摘を violations に返してください。line には今の内容の行番号を入れてください。\n- 前回までの指摘のうち、今の内容に残っているもの\n- 下の diff で新しく生じた指摘\n'
+  printf '前回の審査のあとに、staged の内容が変わりました。同じルールとレビュー方針で、あなたの担当ファイルについて、次の指摘を findings に返してください。line には今の内容の行番号を入れてください。\n- 前回までの指摘のうち、今の内容に残っているもの\n- 下の diff で新しく生じた指摘\n'
   printf '\n今の内容のファイルは %s の下に展開し直しました。「無い」「書かれていない」という違反は、前回までに指摘したものも含め、返す前にここで記述を探してください。\n' "$staged_files_dir"
   printf '返す指摘は、直前のコミットから変わった内容が原因のものに限ります。下の diff の追加した行のうち、直前のコミットから変わっていない行は、直前のコミットの内容に戻した行です。\n'
   printf '\n# 担当ファイル\n%s\n' "$assigned_files"
@@ -281,7 +281,7 @@ list_lines_changed_from_head() {
 
 # プロンプトを監査の Claude に渡し、会話の ID と指摘を受け取る。会話の ID を渡すと、その会話を続ける。
 run_auditor() {
-  local prompt="$1" resume_id="$2" out exit_code err_msg violations_type restart_hint=""
+  local prompt="$1" resume_id="$2" out exit_code err_msg findings_type restart_hint=""
   local resume_args=()
   if [ -n "$resume_id" ]; then
     resume_args=(--resume "$resume_id")
@@ -305,12 +305,12 @@ run_auditor() {
   fi
 
   # jq は null の添字参照を length 0 とみなすため、欠落・型不正は type で見分ける。
-  violations_type=$(printf '%s' "$out" | jq -r '.structured_output.violations | type' 2>/dev/null)
-  if [ "$violations_type" != "array" ]; then
-    fail_closed "auditor 出力の structured_output.violations が配列でない (type=${violations_type})。$(printf '%s' "$out" | jq -r '.result // ""' | head -c "$AUDITOR_RESULT_MAX_BYTES")${restart_hint}"
+  findings_type=$(printf '%s' "$out" | jq -r '.structured_output.findings | type' 2>/dev/null)
+  if [ "$findings_type" != "array" ]; then
+    fail_closed "auditor 出力の structured_output.findings が配列でない (type=${findings_type})。$(printf '%s' "$out" | jq -r '.result // ""' | head -c "$AUDITOR_RESULT_MAX_BYTES")${restart_hint}"
   fi
 
-  auditor_result=$(printf '%s' "$out" | jq -ce 'select(.session_id | type == "string") | {session_id, violations: .structured_output.violations}') \
+  auditor_result=$(printf '%s' "$out" | jq -ce 'select(.session_id | type == "string") | {session_id, findings: .structured_output.findings}') \
     || fail_closed "auditor 出力に会話の ID (session_id) が無い。${restart_hint}"
 }
 
@@ -369,7 +369,7 @@ re_audit_changes() {
     | if $index == null then . else .[$index].files += $added end') \
     || fail_closed "再試行で加えたファイルを auditor の担当に加えられない。${restart_hint}"
   indexes=$(printf '%s' "$auditors" | jq -r --argjson changed "$changed_names_json" \
-    'to_entries[] | select((.value.violations | length > 0) or any(.value.files[]; IN($changed[]))) | .key') \
+    'to_entries[] | select((.value.findings | length > 0) or any(.value.files[]; IN($changed[]))) | .key') \
     || fail_closed "前回の審査の記録から、続きを審査させる auditor を選べない。${restart_hint}"
   for index in $indexes; do
     auditor=$(printf '%s' "$auditors" | jq -c --argjson index "$index" '.[$index]')
@@ -399,12 +399,12 @@ save_auditor_state() {
     || fail_closed "審査の記録 (${state_file}) を書けない。"
 }
 
-format_violations() {
-  jq -r "${VIOLATION_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"'
+format_findings() {
+  jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"'
 }
 
 # 確認ダイアログは長い理由の後半を省略するため、指摘ごとの 1 行の一覧を詳細より前に出す。
-format_violation_summary() {
+format_finding_summary() {
   jq -r '.[] | "- \(.file):\(.line)  \(if .clarity == "no_violation" then "違反なし: \(.why | gsub("\n"; " "))" else .rule end)"'
 }
 
@@ -415,7 +415,7 @@ record_pass() {
 
 emit_decision() {
   local decision="$1" reason="$2"
-  log_audit_entry "$decision" "$repo_name" "$all_violations" || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
+  log_audit_entry "$decision" "$repo_name" "$all_findings" || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
   jq -nc --arg d "$decision" --arg r "$reason" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}}'
   exit 0
 }
@@ -540,28 +540,28 @@ if [ -f "$state_file" ]; then
 fi
 audit_unassigned_files
 save_auditor_state
-all_violations=$(printf '%s' "$auditors" | jq -c "${VIOLATION_JQ_DEFINITIONS}"' [.[].violations[]] | sort_by_neglect_risk') || fail_closed "審査の記録 (${state_file}) から違反を取り出せない。削除してから commit してください。"
+all_findings=$(printf '%s' "$auditors" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[].findings[]] | sort_by_neglect_risk') || fail_closed "審査の記録 (${state_file}) から指摘を取り出せない。削除してから commit してください。"
 
-violations_count=$(printf '%s' "$all_violations" | jq 'length')
-if [ "$violations_count" -eq 0 ]; then
+findings_count=$(printf '%s' "$all_findings" | jq 'length')
+if [ "$findings_count" -eq 0 ]; then
   # 指摘なしの記録が無いと、監査が動かなかったのか指摘が 0 件だったのかをログから見分けられないため、指摘なしでも記録する。
-  log_audit_entry "allow" "$repo_name" "$all_violations" || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
+  log_audit_entry "allow" "$repo_name" "$all_findings" || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
   record_pass
   exit 0
 fi
 
-autofix=$(printf '%s' "$all_violations" | jq -c "${VIOLATION_JQ_DEFINITIONS}"' [.[] | select(is_autofix)]')
-escalate=$(printf '%s' "$all_violations" | jq -c "${VIOLATION_JQ_DEFINITIONS}"' [.[] | select(is_autofix | not)]')
+autofix=$(printf '%s' "$all_findings" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | select(is_autofix)]')
+escalate=$(printf '%s' "$all_findings" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | select(is_autofix | not)]')
 autofix_count=$(printf '%s' "$autofix" | jq 'length')
 escalate_count=$(printf '%s' "$escalate" | jq 'length')
 
 # 相談には残っている違反のすべてが要るため、上限に達した試行の拒否は、すべての指摘を返す。
 if [ "$autofix_count" -gt 0 ] && is_at_attempt_limit; then
   reason=$(
-    printf '指摘 %d 件を検出。%s (全文: %s)\n\n' "$violations_count" "$KN_LIMIT_REACHED_INSTRUCTION" "$AUDIT_LOG_FILE"
-    printf '%s' "$all_violations" | format_violation_summary
+    printf '指摘 %d 件を検出。%s (全文: %s)\n\n' "$findings_count" "$KN_LIMIT_REACHED_INSTRUCTION" "$AUDIT_LOG_FILE"
+    printf '%s' "$all_findings" | format_finding_summary
     printf '\n'
-    printf '%s' "$all_violations" | format_violations
+    printf '%s' "$all_findings" | format_findings
   )
   emit_decision "deny" "$reason"
 fi
@@ -570,9 +570,9 @@ fi
 if [ "$autofix_count" -gt 0 ]; then
   reason=$(
     printf '明白なルール違反 %d 件を検出。principles「ルール違反への対応」に従い、自律修正してから再 commit してください (全文: %s):\n\n' "$autofix_count" "$AUDIT_LOG_FILE"
-    printf '%s' "$autofix" | format_violation_summary
+    printf '%s' "$autofix" | format_finding_summary
     printf '\n'
-    printf '%s' "$autofix" | format_violations
+    printf '%s' "$autofix" | format_findings
     if [ "$escalate_count" -gt 0 ]; then
       printf '\n\n(ユーザーの確認が要る指摘 %d 件は、上記修正後の再 commit で別途確認します。今は触れないでください。)' "$escalate_count"
     fi
@@ -588,9 +588,9 @@ reason=$(
     printf '上限の %d 回目の試行のため、拒否すると、入力欄に「%s」と入力するまでコミットできません。\n' "$KN_MAX_COMMIT_ATTEMPTS" "$KN_LIMIT_RELEASE_PHRASE"
   fi
   printf '全文: %s\n\n確認が要る指摘 %d 件:\n' "$AUDIT_LOG_FILE" "$escalate_count"
-  printf '%s' "$escalate" | format_violation_summary
+  printf '%s' "$escalate" | format_finding_summary
   printf '\n\n'
-  printf '%s' "$escalate" | format_violations
+  printf '%s' "$escalate" | format_findings
 )
 record_pass
 emit_decision "ask" "$reason"
