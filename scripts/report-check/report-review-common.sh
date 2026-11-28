@@ -46,7 +46,7 @@ extract_decision_section() {
 # 報告の項目の詳細を報告用の HTML に書くと、依頼事項にその場所 (ファイルか公開した URL) を書く。依頼事項に HTML の場所があるかで、検査に HTML が要るかを決める。
 has_html_location_in_request() {
   local message="$1"
-  printf '%s\n' "$message" | extract_section "$REQUEST_HEADING" | grep -qE -- "$HTML_LOCATION_PATTERN"
+  grep -qE -- "$HTML_LOCATION_PATTERN" <<< "$(printf '%s\n' "$message" | extract_section "$REQUEST_HEADING")"
 }
 
 # ユーザーにコミットを実行させる依頼を止めるため、依頼事項か判断事項に git commit のコマンドがあるかを返す。
@@ -63,14 +63,14 @@ is_report_message() {
   local message="$1" section heading
   section=$(printf '%s\n' "$message" | extract_decision_section)
   for heading in "$REPORT_HEADING" "$DECISION_HEADING" "$REQUEST_HEADING"; do
-    printf '%s\n' "$message" | grep -qxF -- "$heading" && return 0
+    grep -qxF -- "$heading" <<< "$message" && return 0
   done
-  printf '%s\n' "$section" | grep -qE '^[0-9]+\. '
+  grep -qE '^[0-9]+\. ' <<< "$section"
 }
 
 has_decision_items() {
   local message="$1"
-  printf '%s\n' "$message" | extract_decision_section | grep -qE '^[0-9]+\. '
+  grep -qE '^[0-9]+\. ' <<< "$(printf '%s\n' "$message" | extract_decision_section)"
 }
 
 # 草稿と最終の応答を打ち直したときの行末の空白や前後の空行の違いで一致しなくなるのを防ぐため、これらを除いてからハッシュを取る。
@@ -272,7 +272,7 @@ is_quote_in_rules() {
 # レビュアーの作話を除くため、報告に実在する文だけを違反箇所として扱う。
 is_sentence_in_message() {
   local sentence="$1" message="$2"
-  [ "${#sentence}" -ge "$MIN_QUOTE_LENGTH" ] && printf '%s' "$message" | grep -qF -- "$sentence"
+  [ "${#sentence}" -ge "$MIN_QUOTE_LENGTH" ] && grep -qF -- "$sentence" <<< "$message"
 }
 
 count_lines_in_log() {

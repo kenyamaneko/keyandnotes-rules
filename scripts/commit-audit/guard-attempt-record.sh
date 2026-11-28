@@ -22,7 +22,7 @@ readonly PIPED_RELEASE_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:spa
 readonly REDIRECTED_RELEASE_PATTERN='release-attempt-limit\.sh["'\'']?[[:space:]]*<'
 
 target=$(jq -er '.tool_input | .command // .file_path') || reject '入力の JSON からコマンドかファイルの場所を読めないため、操作を確かめられない。'
-# パイプで渡すと、長いコマンドでは grep が先に終わって一致が失敗扱いになるため、here-string で渡す。
+# パイプで渡すと、長いコマンドでは grep が先に終わって一致が失敗扱いになるため、ヒアストリングで渡す。
 grep -qE -e "$record_dir_name" -e "$RECORD_FUNCTION_PATTERN" -e "$PIPED_RELEASE_PATTERN" -e "$REDIRECTED_RELEASE_PATTERN" <<< "$target" \
   || exit 0
 

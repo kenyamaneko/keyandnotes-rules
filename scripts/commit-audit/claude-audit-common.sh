@@ -24,20 +24,21 @@ kn_extract_exec_cmd() {
 
 # 実行される部分が git commit なら 0 を返す。git commit --help・-h は commit しないため含めない。
 kn_is_commit_command() {
-  printf '%s' "$1" | grep -qE "(^|[[:space:]&|;\`(])git${KN_GIT_GLOBAL_OPTS}[[:space:]]+commit([[:space:]]|\$)" || return 1
-  ! printf '%s' "$1" | grep -qE "git${KN_GIT_GLOBAL_OPTS}[[:space:]]+commit[[:space:]]+(--help|-h)([[:space:]]|\$)"
+  # パイプで渡すと、長い入力では grep が先に終わって一致が失敗扱いになるため、ヒアストリングで渡す。
+  grep -qE "(^|[[:space:]&|;\`(])git${KN_GIT_GLOBAL_OPTS}[[:space:]]+commit([[:space:]]|\$)" <<< "$1" || return 1
+  ! grep -qE "git${KN_GIT_GLOBAL_OPTS}[[:space:]]+commit[[:space:]]+(--help|-h)([[:space:]]|\$)" <<< "$1"
 }
 
 # 実行される部分に、index を書き換える git の操作が commit と同居していれば、その説明を返して 0 を返す。
 kn_find_staging_with_commit() {
   local exec_cmd="$1" git_cmd="(^|[[:space:]&|;\`(])git${KN_GIT_GLOBAL_OPTS}[[:space:]]+"
-  if printf '%s' "$exec_cmd" | grep -qE "${git_cmd}(add|rm|mv)([[:space:]]|\$)"; then
+  if grep -qE "${git_cmd}(add|rm|mv)([[:space:]]|\$)" <<< "$exec_cmd"; then
     printf 'git add/rm/mv と git commit が同一 Bash 呼び出しに含まれています。別の Bash 呼び出しに分けてから commit してください。'
-  elif printf '%s' "$exec_cmd" | grep -qE "${git_cmd}checkout[[:space:]].*[[:space:]]--[[:space:]]"; then
+  elif grep -qE "${git_cmd}checkout[[:space:]].*[[:space:]]--[[:space:]]" <<< "$exec_cmd"; then
     printf 'git checkout <ref> -- <path> は index を書き換えます。別の Bash 呼び出しに分けてから commit してください。'
-  elif printf '%s' "$exec_cmd" | grep -qE "${git_cmd}restore[[:space:]].*--staged"; then
+  elif grep -qE "${git_cmd}restore[[:space:]].*--staged" <<< "$exec_cmd"; then
     printf 'git restore --staged は index を書き換えます。別の Bash 呼び出しに分けてから commit してください。'
-  elif printf '%s' "$exec_cmd" | grep -qE "git${KN_GIT_GLOBAL_OPTS}[[:space:]]+commit[[:space:]]+([^;&|]*[[:space:]])?(--all|--include|--patch|-[A-Za-z]*[aip][A-Za-z]*)([[:space:]=]|\$)"; then
+  elif grep -qE "git${KN_GIT_GLOBAL_OPTS}[[:space:]]+commit[[:space:]]+([^;&|]*[[:space:]])?(--all|--include|--patch|-[A-Za-z]*[aip][A-Za-z]*)([[:space:]=]|\$)" <<< "$exec_cmd"; then
     printf 'git commit の -a/--all/-i/--include/-p/--patch は commit 自体がステージ操作を兼ねます。git add で明示的にステージしてから commit してください。'
   else
     return 1

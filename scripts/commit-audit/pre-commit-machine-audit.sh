@@ -123,11 +123,11 @@ while IFS= read -r f; do
   content=$(git show ":$f" 2>/dev/null || cat "$f" 2>/dev/null || true)
   [ -z "$content" ] && continue
   # reusable workflow を呼ぶだけのジョブには timeout-minutes を設定できないため、runs-on を持つ workflow だけを対象にする。
-  if printf '%s' "$content" | grep -qE '^[[:space:]]*runs-on[[:space:]]*:' \
-    && ! printf '%s' "$content" | grep -qE '^[[:space:]]*timeout-minutes[[:space:]]*:'; then
+  if grep -qE '^[[:space:]]*runs-on[[:space:]]*:' <<< "$content" \
+    && ! grep -qE '^[[:space:]]*timeout-minutes[[:space:]]*:' <<< "$content"; then
     hard_violations+=("$f  [新規 workflow に timeout-minutes が必要 — cicd.md CI方針]")
   fi
-  if ! printf '%s' "$content" | grep -qE '^concurrency[[:space:]]*:'; then
+  if ! grep -qE '^concurrency[[:space:]]*:' <<< "$content"; then
     hard_violations+=("$f  [新規 workflow に concurrency が必要 — cicd.md CI方針]")
   fi
 done <<< "$added_workflows"
