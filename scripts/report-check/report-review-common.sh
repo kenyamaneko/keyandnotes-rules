@@ -15,8 +15,12 @@ readonly ISSUE_SCHEMA='{"type":"array","items":{"type":"object","properties":{"s
 readonly ITEM_SCHEMA='{"type":"array","items":{"type":"object","properties":{"number":{"type":"integer"},"verdict":{"type":"string","enum":["ルールで解決できる","聞いてよい"]},"basis_file":{"type":"string"},"basis_quote":{"type":"string"},"chosen_option":{"type":"string"},"explanation":{"type":"string"}},"required":["number","verdict","basis_file","basis_quote","chosen_option","explanation"]}}'
 readonly REVIEW_SCHEMA="{\"type\":\"object\",\"properties\":{\"items\":${ITEM_SCHEMA},\"concise_issues\":${ISSUE_SCHEMA},\"document_issues\":${ISSUE_SCHEMA},\"wording_issues\":${ISSUE_SCHEMA}},\"required\":[\"items\",\"concise_issues\",\"document_issues\",\"wording_issues\"]}"
 
+readonly COMMIT_REQUEST_REASON='依頼事項か判断事項に git commit のコマンドがある。コミットは Claude Code から実行する。コマンドを消し、コミットの実行をユーザーに頼まない。'
+
 # shellcheck source=../rules-control/read-log-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../rules-control/read-log-common.sh"
+# shellcheck source=../commit-audit/claude-audit-common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../commit-audit/claude-audit-common.sh"
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 rules_dir="${repo_dir}/rules"
@@ -43,6 +47,15 @@ extract_decision_section() {
 has_html_location_in_request() {
   local message="$1"
   printf '%s\n' "$message" | extract_section "$REQUEST_HEADING" | grep -qE -- "$HTML_LOCATION_PATTERN"
+}
+
+# ユーザーにコミットを実行させる依頼を止めるため、依頼事項か判断事項に git commit のコマンドがあるかを返す。
+has_commit_command_for_user() {
+  local message="$1" section
+  section=$(printf '%s\n' "$message" | extract_section "$REQUEST_HEADING"
+    printf '%s\n' "$message" | extract_decision_section)
+  # バッククォートで閉じたコマンドも判定できるようにするため、バッククォートは空白にする。
+  kn_is_commit_command "${section//\`/ }"
 }
 
 # 雛形で書かれていない応答が検査をすり抜けるのを防ぐため、雛形の三つの見出しのいずれかか判断事項の項目を含む応答を報告として扱う。
