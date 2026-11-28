@@ -25,6 +25,8 @@ registered=$(jq \
   --arg guard "${scripts_dir}/rules-control/guard-rules-edit.sh" \
   --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
   --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
+  --arg release "${scripts_dir}/commit-audit/release-attempt-limit.sh" \
+  --arg record_guard "${scripts_dir}/commit-audit/guard-attempt-record.sh" \
   --argjson claude_audit_timeout "$KN_CLAUDE_AUDIT_TIMEOUT_SECONDS" \
   --arg hold "${scripts_dir}/report-check/hold-unchecked-report.sh" '
   def register($event; $entry):
@@ -33,11 +35,12 @@ registered=$(jq \
     (.hooks // {})
     | map_values(map(.hooks |= map(select((.command // "") | startswith($dir) | not))) | map(select(.hooks | length > 0)))
     | with_entries(select(.value | length > 0)))
-  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}]})
+  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $release}]})
   | register("Stop"; {hooks: [{type: "command", command: $review}]})
   | register("MessageDisplay"; {hooks: [{type: "command", command: $hold}]})
   | register("PostToolUse"; {matcher: "Read", hooks: [{type: "command", command: $record}]})
   | register("PreToolUse"; {matcher: "Edit|Write", hooks: [{type: "command", command: $guard}]})
+  | register("PreToolUse"; {matcher: "Bash|Edit|Write", hooks: [{type: "command", command: $record_guard}]})
   | register("PreToolUse"; {matcher: "Bash", hooks: [{type: "command", command: $machine_audit}, {type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
 ' "$settings_file")
 

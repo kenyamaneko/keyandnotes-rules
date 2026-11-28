@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
-# コミット前の監査フック (pre-commit-claude-audit.sh・pre-commit-machine-audit.sh)・git の pre-commit フック・フックを登録する setup-hooks.sh から読み込まれる。
-# 複数のスクリプトが同じ判断をするため、コミット先の解決・principles.md の @import 一覧の導出・ステージ内容の読み取り・監査を通した記録の読み書き・Claude の監査の制限時間をここに置く。
+# コミット前の監査のフック・上限を解除するフック・git のフック・報告の検査・フックを登録する setup-hooks.sh から読み込まれる。
+# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・principles.md の @import 一覧の導出・ステージ内容の読み取り・監査を通した記録とコミットの試行の回数の読み書き・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
 
 KN_SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly KN_SHARED_REPO_DIR
 readonly REPOS_CONFIG_FILE="${KN_SHARED_REPO_DIR}/scripts/commit-audit/config/audit-repos.yaml"
+
+readonly KN_MAX_COMMIT_ATTEMPTS=3
+readonly KN_LIMIT_RELEASE_PHRASE='コミット前監査の上限を解除'
+# 利用者の解除で全リポジトリの回数をまとめて消せるようにするため、回数はリポジトリの外の一か所に置く。
+readonly KN_COMMIT_ATTEMPT_DIR="${HOME}/.claude/kn-commit-audit-attempts"
+
+readonly KN_COMMIT_HANDOFF_BAN='コミットは Claude Code から実行します。監査を通せないときも、コミットのコマンドをユーザーに渡して実行を頼まないでください。'
+readonly KN_LIMIT_REACHED_INSTRUCTION="コミット前の監査を ${KN_MAX_COMMIT_ATTEMPTS} 回通せませんでした。修正と再コミットを止め、残っている違反と、ルールの修正を含む方針の見直しの案をユーザーに相談してください。コミットを再開できるのは、ユーザーが Claude Code の入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力したあとです。${KN_COMMIT_HANDOFF_BAN}"
 
 # git と副コマンドの間に置ける -C <dir>・-c <key=value> (引数は quote を消した後に空になりうる)。
 readonly KN_GIT_GLOBAL_OPTS='([[:space:]]+-[Cc]([[:space:]]+[^[:space:]]+)?)*'
@@ -176,6 +184,45 @@ kn_consume_audit_records() {
     record_paths+=("$record_path")
   done
   rm -f "${record_paths[@]}"
+}
+
+kn_build_attempt_count_path() {
+  local git_dir
+  git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
+  printf '%s/%s' "$KN_COMMIT_ATTEMPT_DIR" "$(printf '%s' "$git_dir" | shasum -a 256 | cut -d' ' -f1)"
+}
+
+# 今のワークツリーで、コミットが作られないまま試した回数を返す。記録が読めないか数でないときは 1 を返す。コミット先のリポジトリの中で呼ぶ。
+kn_read_commit_attempts() {
+  local count_path count
+  count_path=$(kn_build_attempt_count_path) || return 1
+  if [ ! -e "$count_path" ]; then
+    printf '0'
+    return 0
+  fi
+  count=$(cat "$count_path") || return 1
+  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$count"
+}
+
+# 今のワークツリーのコミットの試行の回数を記録する。コミット先のリポジトリの中で呼ぶ。
+kn_save_commit_attempts() {
+  local count="$1" count_path
+  count_path=$(kn_build_attempt_count_path) || return 1
+  mkdir -p "$KN_COMMIT_ATTEMPT_DIR" || return 1
+  printf '%s\n' "$count" > "$count_path"
+}
+
+# 今のワークツリーのコミットの試行の回数を消す。コミット先のリポジトリの中で呼ぶ。
+kn_clear_commit_attempts() {
+  local count_path
+  count_path=$(kn_build_attempt_count_path) || return 1
+  rm -f "$count_path"
+}
+
+# すべてのワークツリーのコミットの試行の回数を消す。
+kn_clear_all_commit_attempts() {
+  rm -f "${KN_COMMIT_ATTEMPT_DIR:?}"/*
 }
 
 # principles.md が @import する参照先を1行1件で返す。

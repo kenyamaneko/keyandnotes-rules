@@ -9,7 +9,8 @@ COMMON_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../commit-audit" && pwd -P)/cla
 readonly COMMON_LIB
 
 fail_closed() {
-  printf '⚠️  git pre-commit: %s 監査不能のため fail-safe でコミットブロック。\n' "$1" >&2
+  # 共有ロジックを読み込めないときもこの関数で止めるため、指示が未定義でも出力できるようにする。
+  printf '⚠️  git pre-commit: %s 監査不能のため fail-safe でコミットブロック。%s\n' "$1" "${KN_COMMIT_HANDOFF_BAN-}" >&2
   exit 1
 }
 
@@ -27,5 +28,5 @@ consume_status=$?
 [ "$consume_status" -eq 0 ] && exit 0
 [ "$consume_status" -eq "$KN_AUDIT_RECORDS_UNREADABLE" ] && fail_closed 'ステージ内容の監査の記録を git から読めない。'
 
-printf '\n❌ git pre-commit: このコミットは、コミット前の監査を通っていません。ステージする Bash 呼び出しと、素の git commit を実行する Bash 呼び出しを分けて、コミットしてください。スクリプトや bash -c の中から呼んだ git commit は、監査が動きません。\n' >&2
+printf '\n❌ git pre-commit: このコミットは、コミット前の監査を通っていません。ステージする Bash 呼び出しと、素の git commit を実行する Bash 呼び出しを分けて、コミットしてください。スクリプトや bash -c の中から呼んだ git commit は、監査が動きません。%s\n' "$KN_COMMIT_HANDOFF_BAN" >&2
 exit 1

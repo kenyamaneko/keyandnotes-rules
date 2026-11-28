@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、違反があればコミットを止める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。
+# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、違反があればコミットを止める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。コミットが作られないまま試した回数が上限に達したら、ユーザーが解除するまでコミットを止める。
 
 set -uo pipefail
 
@@ -131,14 +131,47 @@ log_audit_entry() {
   } >> "$AUDIT_LOG_FILE"
 }
 
+commit_attempts=0
+
+is_at_attempt_limit() {
+  [ "$commit_attempts" -ge "$KN_MAX_COMMIT_ATTEMPTS" ]
+}
+
+# 上限に達した試行では、再コミットを促さず、相談の指示に差し替える。引数は、上限に達していないときの指示。
+describe_next_action() {
+  if is_at_attempt_limit; then
+    printf '%s' "$KN_LIMIT_REACHED_INSTRUCTION"
+  else
+    printf '%s%s' "$1" "$KN_COMMIT_HANDOFF_BAN"
+  fi
+}
+
 fail_closed() {
-  printf '⚠️  pre-commit-claude-audit: %s 監査不能のため fail-safe で commit ブロック。表示した原因を解消してから、もう一度コミットしてください。\n' "$1" >&2
+  printf '⚠️  pre-commit-claude-audit: %s 監査不能のため fail-safe で commit ブロック。%s\n' "$1" "$(describe_next_action '表示した原因を解消してから、もう一度コミットしてください。')" >&2
   exit 2
 }
 
 reject_command() {
-  printf '\n❌ pre-commit-claude-audit: %s\n' "$1" >&2
+  printf '\n❌ pre-commit-claude-audit: %s %s\n' "$1" "$(describe_next_action '')" >&2
   exit 2
+}
+
+# 上限を超える試行は監査の費用をかけずに止め、それ以外は回数を 1 増やす。
+count_commit_attempt() {
+  local recorded_attempts
+  recorded_attempts=$(kn_read_commit_attempts) \
+    || fail_closed "コミットの試行の回数の記録が読めない。ユーザーが Claude Code の入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力すると、記録を消せる。"
+  if [ "$recorded_attempts" -ge "$KN_MAX_COMMIT_ATTEMPTS" ]; then
+    commit_attempts="$recorded_attempts"
+    reject_command 'コミットを止めた。'
+  fi
+  commit_attempts=$(( recorded_attempts + 1 ))
+  kn_save_commit_attempts "$commit_attempts" || fail_closed "コミットの試行の回数を記録 (${KN_COMMIT_ATTEMPT_DIR}) に書けない。"
+}
+
+# 実行前のフックからは、同じコマンドでステージしてからコミットする場合のステージ内容が見えず、無審査でコミットが通るため、ステージ操作とコミットの同居を拒否する。
+reject_staging_with_commit() {
+  [ -z "$staging_message" ] || reject_command "$staging_message"
 }
 
 # 注入するルールを 1 行 1 件で返す。列は、ルール名・注入対象か (言語のルールは、staged のファイル名が条件に合うか)。
@@ -392,12 +425,13 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null) || f
 
 exec_cmd=$(kn_extract_exec_cmd "$cmd")
 kn_is_commit_command "$exec_cmd" || exit 0
-# 実行前の hook からは、同じコマンドでステージしてから commit する場合のステージ内容が見えず、無審査で commit が通るため、ステージ操作と commit の同居を拒否する。
-staging_message=$(kn_find_staging_with_commit "$exec_cmd") && reject_command "$staging_message"
+staging_message=$(kn_find_staging_with_commit "$exec_cmd")
 
 commit_dir=$(kn_resolve_commit_dir "$cmd" "$input")
-cd "$commit_dir" 2>/dev/null || exit 0
-git rev-parse --git-dir >/dev/null 2>&1 || exit 0
+if ! { cd "$commit_dir" 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1; }; then
+  reject_staging_with_commit
+  exit 0
+fi
 kn_move_to_repo_toplevel 2>"$err_file" || fail_closed "commit 先 (${commit_dir}) のリポジトリのルートに移動できない。"
 
 repo_name=$(kn_repo_name "$PWD")
@@ -406,7 +440,12 @@ expected_repo_root=$(kn_main_checkout_root "$PWD") || fail_closed "commit 先 ($
 
 [ -f "$REPOS_CONFIG_FILE" ] || fail_closed "全リポジトリの設定 (${REPOS_CONFIG_FILE}) が見つからない。"
 repos_config=$(kn_load_repos_config "$REPOS_CONFIG_FILE") || fail_closed "$repos_config"
-kn_is_audit_target "$repos_config" "$repo_name" || exit 0
+if ! kn_is_audit_target "$repos_config" "$repo_name"; then
+  reject_staging_with_commit
+  exit 0
+fi
+count_commit_attempt
+reject_staging_with_commit
 
 # 検証と各所の jq が同じ入力を読めるよう、リポジトリの設定を一時ファイルに書き出す。
 config_file=$(mktemp)
@@ -511,6 +550,17 @@ escalate=$(printf '%s' "$all_violations" | jq -c "${VIOLATION_JQ_DEFINITIONS}"' 
 autofix_count=$(printf '%s' "$autofix" | jq 'length')
 escalate_count=$(printf '%s' "$escalate" | jq 'length')
 
+# 相談には残っている違反のすべてが要るため、上限に達した試行の拒否は、すべての指摘を返す。
+if [ "$autofix_count" -gt 0 ] && is_at_attempt_limit; then
+  reason=$(
+    printf 'ルール違反 %d 件を検出。%s (全文: %s)\n\n' "$violations_count" "$KN_LIMIT_REACHED_INSTRUCTION" "$AUDIT_LOG_FILE"
+    printf '%s' "$all_violations" | format_violation_summary
+    printf '\n'
+    printf '%s' "$all_violations" | format_violations
+  )
+  emit_decision "deny" "$reason"
+fi
+
 # auditor は 1 つの diff を一括で判定するため、明白な違反を先に deny で解消させ、残りは再 commit 時に ask で確認する。
 if [ "$autofix_count" -gt 0 ]; then
   reason=$(
@@ -521,14 +571,18 @@ if [ "$autofix_count" -gt 0 ]; then
     if [ "$escalate_count" -gt 0 ]; then
       printf '\n\n(解釈次第 / 是正に実害ありうる違反 %d 件は、上記修正後の再 commit で別途確認します。今は触れないでください。)' "$escalate_count"
     fi
-    printf '\n\n検出が false positive だと判断する場合のみ、その理由を添えてユーザに確認してください。'
+    printf '\n\n検出が false positive だと判断する場合のみ、その理由を添えてユーザに確認してください。%s' "$KN_COMMIT_HANDOFF_BAN"
   )
   emit_decision "deny" "$reason"
 fi
 
 # 確認ダイアログは長い理由の後半を省略するため、行動・ログの場所・指摘ごとの 1 行の一覧を詳細より前に出す。
 reason=$(
-  printf '修正するなら拒否、意図的に commit するなら許可してください。\n全文: %s\n\n判断を要するルール違反 %d 件:\n' "$AUDIT_LOG_FILE" "$escalate_count"
+  printf '修正するなら拒否、意図的に commit するなら許可してください。\n'
+  if is_at_attempt_limit; then
+    printf '上限の %d 回目の試行のため、拒否すると、入力欄に「%s」と入力するまでコミットできません。\n' "$KN_MAX_COMMIT_ATTEMPTS" "$KN_LIMIT_RELEASE_PHRASE"
+  fi
+  printf '全文: %s\n\n判断を要するルール違反 %d 件:\n' "$AUDIT_LOG_FILE" "$escalate_count"
   printf '%s' "$escalate" | format_violation_summary
   printf '\n\n'
   printf '%s' "$escalate" | format_violations
