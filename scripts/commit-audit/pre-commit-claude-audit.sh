@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、違反があればコミットを止める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。コミットが作られないまま試した回数が上限に達したら、ユーザーが解除するまでコミットを止める。
+# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、ルール違反か、放置のリスクが高い指摘があればコミットを止める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。コミットが作られないまま試した回数が上限に達したら、ユーザーが解除するまでコミットを止める。
 
 set -uo pipefail
 
@@ -61,12 +61,12 @@ AUDIT_LOG_ENTRY_BOTTOM_BAR="$(repeat_char '=' "$AUDIT_LOG_BAR_WIDTH")"
 AUDIT_LOG_DETAIL_INDENT="$(repeat_char ' ' "$AUDIT_LOG_DETAIL_INDENT_WIDTH")"
 readonly AUDIT_LOG_ENTRY_TOP_BAR AUDIT_LOG_ENTRY_BOTTOM_BAR AUDIT_LOG_DETAIL_INDENT
 readonly VIOLATION_JQ_DEFINITIONS='def is_autofix: .clarity == "obvious";
-def clarity_label: if .clarity == "obvious" then "🟢明白" else "🟡解釈次第" end;
+def clarity_label: if .clarity == "obvious" then "🔴明白なルール違反" elif .clarity == "interpretive" then "🟡解釈次第" else "🟢違反なし" end;
 def neglect_risk_label: if .neglect_risk == "low" then "🟢低い" else "🔴高い" end;
 def sort_by_neglect_risk: sort_by(if .neglect_risk == "low" then 1 else 0 end);
 def kind_label: if is_autofix then "自律修正" else "要確認" end;'
 readonly AUDIT_LOG_ENTRY_FORMAT="${VIOLATION_JQ_DEFINITIONS}"'
-{allow: "違反なし (allow)", allow_no_diff: "監査する差分なし (allow)", deny: "自律修正してから再 commit (deny)", ask: "確認が必要 (ask)"} as $decision_labels
+{allow: "指摘なし (allow)", allow_no_diff: "監査する差分なし (allow)", deny: "自律修正してから再 commit (deny)", ask: "確認が必要 (ask)"} as $decision_labels
 | sort_by(if is_autofix then 0 else 1 end) as $items
 | ($items | length) as $total
 | ($items | map(select(is_autofix)) | length) as $autofix_count
@@ -83,7 +83,7 @@ readonly AUDIT_LOG_ENTRY_FORMAT="${VIOLATION_JQ_DEFINITIONS}"'
     | "[指摘 \($index + 1)/\($total)] \(kind_label)\n"
       + "  ファイル:     \(.file) の \(.line) 行目\n"
       + "  違反したルール: \(.rule)\n"
-      + "  明白度:       \(clarity_label)\n"
+      + "  違反の明白度: \(clarity_label)\n"
       + "  放置のリスク: \(neglect_risk_label)\n"
       + "  該当箇所:     \(.evidence | gsub("\n"; "\n" + $detail_indent))\n"
       + "  理由:         \(.why)\n"
@@ -107,7 +107,7 @@ readonly AUDIT_SCHEMA='{
           "rule": {"type": "string"},
           "evidence": {"type": "string"},
           "why": {"type": "string"},
-          "clarity": {"type": "string", "enum": ["obvious", "interpretive"]},
+          "clarity": {"type": "string", "enum": ["obvious", "interpretive", "no_violation"]},
           "neglect_risk": {"type": "string", "enum": ["low", "high"]}
         }
       }
@@ -215,20 +215,24 @@ build_prompt() {
 overlay は対応する base のルールを上書きする階層です。base と overlay が衝突する場合は overlay を優先して判定してください。
 
 レビュー方針:
-- 明確なルール違反のみ列挙する。主観的な改善提案・スタイル好みは含めない
-- 各違反は file / line / rule / evidence / why / clarity / neglect_risk を埋める。line は違反箇所の行番号 (diff の追加行) を必ず入れる
-- 違反 0 件なら "violations": [] を返す
+- 列挙するのは、ルール違反 (解釈次第のものを含む) と、どのルールにも違反しないが、コミットすると動きや運用に支障が出るものだけにする。後者は、支障が出る箇所と起きることを具体的に示せるものに限る。主観的な改善提案・スタイル好みは含めない
+- 各指摘は file / line / rule / evidence / why / clarity / neglect_risk を埋める。line は指摘する箇所の行番号 (diff の追加行) を必ず入れる
+- 指摘が 0 件なら "violations": [] を返す
 - ステージした内容のファイルは ${staged_files_dir} の下にある。Read・Grep・Glob は、「無い」「書かれていない」という違反の記述を探すためだけに使う。その違反は、返す前に、同じファイルの別の場所と参照先のファイルから記述を探し、見つけた記述でルールを満たすときは返さない
 
-各違反を 2 軸で分類してください (hook は clarity で「worker が自律修正してよいか」を判定し、neglect_risk を指摘の表示と並び順に使う):
-- clarity (明白度):
-  - "obvious"      = ルール文面に照らして違反が明白で、解釈の余地がない
-  - "interpretive" = ルールの解釈次第で違反とみなされ、判断が分かれうる
+各指摘を 2 軸で分類してください (hook は clarity で「worker が自律修正してよいか」を判定し、neglect_risk を指摘の表示と並び順に使う):
+- clarity (違反の明白度):
+  - "obvious"      = 明白なルール違反。ルール文面に照らして違反が明白で、解釈の余地がない
+  - "interpretive" = 解釈次第。ルールの解釈次第で違反とみなされ、判断が分かれうる
+  - "no_violation" = 違反なし。どのルールにも違反しない (例: 条件の向きが逆で、正しい入力がエラーになる)。neglect_risk が "high" のものだけを返し、rule は「なし」にする
 - neglect_risk (放置のリスク):
-  - "low"  = 違反を直さずにコミットしても、動きや運用に支障が出ない (例: docs コメントが無い, What コメントがある)
-  - "high" = 違反を直さずにコミットすると、動きや運用に支障が出る (例: エラーを握りつぶしている, 必要な設定値が無くて起動に失敗する)
+  - "low"  = 指摘した内容を直さずにコミットしても、動きや運用に支障が出ない (例: docs コメントが無い, What コメントがある)
+  - "high" = 指摘した内容を直さずにコミットすると、動きや運用に支障が出る (例: エラーを握りつぶしている, 必要な設定値が無くて起動に失敗する)
 - 文言の違反 (documentation.md の「整形」「語の選び方」「コード上の名前の書き方」「冗長の排除」「見出しの付け方」。テスト名を除く) は、直さなくても動きや運用に支障が出ないため、neglect_risk は常に "low" にする。clarity は、表現を直すだけで設計に影響しないため、規約の文面に当たるなら "obvious" にする。diff だけで確信が持てなくても "interpretive" に倒さない
-- 文言の違反以外で、diff だけでは clarity に確信が持てないときは "interpretive"、neglect_risk に確信が持てないときは "high" にする。自律修正を明白な違反に限定し、支障が出うる指摘のリスクを低く示さないため
+- 文言の違反以外で、diff だけでは確信が持てないときは、次のようにする。自律修正を明白な違反に限定し、支障が出うる違反のリスクを低く示さず、支障が出るか分からないもので確認を増やさないため
+  - 違反が明白かに確信が持てなければ、clarity は "interpretive" にする
+  - 違反の neglect_risk に確信が持てなければ、"high" にする
+  - どのルールにも違反しないもので、支障が出るかに確信が持てなければ、返さない
 
 # 適用ルール (target repo: ${repo_name})
 HEADER
@@ -249,9 +253,9 @@ HEADER
 
 build_re_audit_prompt() {
   local delta="$1" assigned_files="$2" changed_lines="$3"
-  printf '前回の審査のあとに、staged の内容が変わりました。同じルールとレビュー方針で、あなたの担当ファイルについて、次の違反を violations に返してください。line には今の内容の行番号を入れてください。\n- 前回までに指摘した違反のうち、今の内容に残っているもの\n- 下の diff で新しく生じた違反\n'
+  printf '前回の審査のあとに、staged の内容が変わりました。同じルールとレビュー方針で、あなたの担当ファイルについて、次の指摘を violations に返してください。line には今の内容の行番号を入れてください。\n- 前回までの指摘のうち、今の内容に残っているもの\n- 下の diff で新しく生じた指摘\n'
   printf '\n今の内容のファイルは %s の下に展開し直しました。「無い」「書かれていない」という違反は、前回までに指摘したものも含め、返す前にここで記述を探してください。\n' "$staged_files_dir"
-  printf '返す違反は、直前のコミットから変わった内容が原因のものに限ります。下の diff の追加した行のうち、直前のコミットから変わっていない行は、直前のコミットの内容に戻した行です。\n'
+  printf '返す指摘は、直前のコミットから変わった内容が原因のものに限ります。下の diff の追加した行のうち、直前のコミットから変わっていない行は、直前のコミットの内容に戻した行です。\n'
   printf '\n# 担当ファイル\n%s\n' "$assigned_files"
   printf '\n# 直前のコミットから変わっている箇所 (今の内容の行番号)\n%s\n' "$changed_lines"
   printf '\n# 前回審査した内容から今の内容への変更\n\n```diff\n%s\n```\n\n# 出力\n指定スキーマの JSON のみを返してください。\n' "$delta"
@@ -275,7 +279,7 @@ list_lines_changed_from_head() {
   done <<< "$1"
 }
 
-# プロンプトを監査の Claude に渡し、会話の ID と違反を受け取る。会話の ID を渡すと、その会話を続ける。
+# プロンプトを監査の Claude に渡し、会話の ID と指摘を受け取る。会話の ID を渡すと、その会話を続ける。
 run_auditor() {
   local prompt="$1" resume_id="$2" out exit_code err_msg violations_type restart_hint=""
   local resume_args=()
@@ -396,12 +400,12 @@ save_auditor_state() {
 }
 
 format_violations() {
-  jq -r "${VIOLATION_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"'
+  jq -r "${VIOLATION_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"'
 }
 
 # 確認ダイアログは長い理由の後半を省略するため、指摘ごとの 1 行の一覧を詳細より前に出す。
 format_violation_summary() {
-  jq -r '.[] | "- \(.file):\(.line)  \(.rule)"'
+  jq -r '.[] | "- \(.file):\(.line)  \(if .clarity == "no_violation" then "違反なし: \(.why | gsub("\n"; " "))" else .rule end)"'
 }
 
 # git の pre-commit フックがコミットを通す判定を確かめるため、ステージ内容を監査の記録に残す。
@@ -540,7 +544,7 @@ all_violations=$(printf '%s' "$auditors" | jq -c "${VIOLATION_JQ_DEFINITIONS}"' 
 
 violations_count=$(printf '%s' "$all_violations" | jq 'length')
 if [ "$violations_count" -eq 0 ]; then
-  # 違反なしの記録が無いと、監査が動かなかったのか違反が 0 件だったのかをログから見分けられないため、違反なしでも記録する。
+  # 指摘なしの記録が無いと、監査が動かなかったのか指摘が 0 件だったのかをログから見分けられないため、指摘なしでも記録する。
   log_audit_entry "allow" "$repo_name" "$all_violations" || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
   record_pass
   exit 0
@@ -554,7 +558,7 @@ escalate_count=$(printf '%s' "$escalate" | jq 'length')
 # 相談には残っている違反のすべてが要るため、上限に達した試行の拒否は、すべての指摘を返す。
 if [ "$autofix_count" -gt 0 ] && is_at_attempt_limit; then
   reason=$(
-    printf 'ルール違反 %d 件を検出。%s (全文: %s)\n\n' "$violations_count" "$KN_LIMIT_REACHED_INSTRUCTION" "$AUDIT_LOG_FILE"
+    printf '指摘 %d 件を検出。%s (全文: %s)\n\n' "$violations_count" "$KN_LIMIT_REACHED_INSTRUCTION" "$AUDIT_LOG_FILE"
     printf '%s' "$all_violations" | format_violation_summary
     printf '\n'
     printf '%s' "$all_violations" | format_violations
@@ -570,7 +574,7 @@ if [ "$autofix_count" -gt 0 ]; then
     printf '\n'
     printf '%s' "$autofix" | format_violations
     if [ "$escalate_count" -gt 0 ]; then
-      printf '\n\n(解釈次第の違反 %d 件は、上記修正後の再 commit で別途確認します。今は触れないでください。)' "$escalate_count"
+      printf '\n\n(ユーザーの確認が要る指摘 %d 件は、上記修正後の再 commit で別途確認します。今は触れないでください。)' "$escalate_count"
     fi
     printf '\n\n次のどちらかに当たる指摘は、修正する前にユーザーに確認してください。\n- 直すのに、ユーザーが持つ値、ユーザーの判断や許可、公式の説明で分からない画面や実機の確認が要る指摘。推測で直さないでください。\n- 検出が false positive だと判断する指摘。理由を添えてください。\n\n%s' "$KN_COMMIT_HANDOFF_BAN"
   )
@@ -583,7 +587,7 @@ reason=$(
   if is_at_attempt_limit; then
     printf '上限の %d 回目の試行のため、拒否すると、入力欄に「%s」と入力するまでコミットできません。\n' "$KN_MAX_COMMIT_ATTEMPTS" "$KN_LIMIT_RELEASE_PHRASE"
   fi
-  printf '全文: %s\n\n判断を要するルール違反 %d 件:\n' "$AUDIT_LOG_FILE" "$escalate_count"
+  printf '全文: %s\n\n確認が要る指摘 %d 件:\n' "$AUDIT_LOG_FILE" "$escalate_count"
   printf '%s' "$escalate" | format_violation_summary
   printf '\n\n'
   printf '%s' "$escalate" | format_violations
