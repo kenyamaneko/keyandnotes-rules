@@ -555,7 +555,7 @@ escalate=$(printf '%s' "$all_findings" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[]
 autofix_count=$(printf '%s' "$autofix" | jq 'length')
 escalate_count=$(printf '%s' "$escalate" | jq 'length')
 
-# 相談には残っている違反のすべてが要るため、上限に達した試行の拒否は、すべての指摘を返す。
+# 相談には残っている指摘のすべてが要るため、上限に達した試行の拒否は、すべての指摘を返す。
 if [ "$autofix_count" -gt 0 ] && is_at_attempt_limit; then
   reason=$(
     printf '指摘 %d 件を検出。%s (全文: %s)\n\n' "$findings_count" "$KN_LIMIT_REACHED_INSTRUCTION" "$AUDIT_LOG_FILE"
