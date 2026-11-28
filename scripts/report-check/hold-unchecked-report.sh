@@ -75,7 +75,10 @@ main() {
   message=$(cat "$assembled_file")
   prompt_id=$(read_current_prompt_id "$session_id")
 
-  if should_hold_message "$message" "$session_id" "$prompt_id"; then
+  # コミットのコマンドは検査の失敗や差し戻しの上限があっても画面に出さないため、あとで表示する記録を残さずに隠す。
+  if has_commit_command_for_user "$message"; then
+    printf '%s' "$HIDDEN_NOTICE" | emit_display
+  elif should_hold_message "$message" "$session_id" "$prompt_id"; then
     record_held_prompt "$session_id" "$prompt_id" "$message"
     # Stop フックの差し戻し理由の表示は隠せず、隠せるのは報告の本文だけのため、報告だけを画面から隠す。
     printf '%s' "$HIDDEN_NOTICE" | emit_display

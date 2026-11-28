@@ -2,6 +2,7 @@
 # 検査を通っていない報告が画面に出なかったままターンが終わらないよう、画面から隠した報告があるあいだ、報告の書き直しを求めて差し戻す。
 # 隠したのに差し戻さない状態を作らないため、隠す条件は hold-unchecked-report.sh と同じ判定 (should_hold_message) を使う。
 # 雛形で書かれていない応答が検査を受けないまま最終の応答になるのを防ぐため、報告の雛形の見出しを一つも持たない最終の応答も差し戻す。
+# コミットの実行をユーザーに頼む応答が最終の応答になるのを防ぐため、依頼事項か判断事項に git commit のコマンドがある応答は、検査コマンドが失敗していても差し戻す。
 # Stop から呼ばれ、stdin の JSON を受け取る。差し戻しは decision=block の JSON で、保存した報告の表示は systemMessage の JSON で出力する。
 
 set -uo pipefail
@@ -36,6 +37,13 @@ main() {
   message=$(printf '%s' "$input" | jq -r '.last_assistant_message')
   session_id=$(printf '%s' "$input" | jq -r '.session_id')
   prompt_id=$(read_current_prompt_id "$session_id")
+
+  if has_commit_command_for_user "$message"; then
+    if has_blocks_remaining "$session_id" "$prompt_id"; then
+      emit_block "$session_id" "$prompt_id" "${COMMIT_REQUEST_REASON}${REWRITE_INSTRUCTION}"
+    fi
+    return 0
+  fi
 
   if should_hold_message "$message" "$session_id" "$prompt_id"; then
     emit_block "$session_id" "$prompt_id" "$HELD_BLOCK_REASON"

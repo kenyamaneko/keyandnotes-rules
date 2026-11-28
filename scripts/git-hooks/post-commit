@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# コミットが作られたら、そのワークツリーの、コミット前の監査が数えるコミットの試行の回数を消す。
+
+set -uo pipefail
+
+COMMON_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../commit-audit" && pwd -P)/claude-audit-common.sh"
+readonly COMMON_LIB
+
+fail() {
+  printf '⚠️  git post-commit: %s コミットは作られたが、コミット前の監査の試行の回数が残る。\n' "$1" >&2
+  exit 1
+}
+
+# shellcheck source=/dev/null
+source "$COMMON_LIB" || fail "共有ロジック (${COMMON_LIB}) を読み込めない。"
+
+kn_clear_commit_attempts || fail "試行の回数の記録 (${KN_COMMIT_ATTEMPT_DIR}) を消せない。"

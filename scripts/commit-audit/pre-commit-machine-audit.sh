@@ -15,7 +15,8 @@ readonly SHARED_REPO_DIR
 readonly COMMON_LIB="${SHARED_REPO_DIR}/scripts/commit-audit/claude-audit-common.sh"
 
 fail_closed() {
-  printf '⚠️  pre-commit-machine-audit: %s 監査不能のため fail-safe で commit ブロック。表示した原因を解消してから、もう一度コミットしてください。\n' "$1" >&2
+  # 共有ロジックを読み込めないときもこの関数で止めるため、指示が未定義でも出力できるようにする。
+  printf '⚠️  pre-commit-machine-audit: %s 監査不能のため fail-safe で commit ブロック。表示した原因を解消してから、もう一度コミットしてください。%s\n' "$1" "${KN_COMMIT_HANDOFF_BAN-}" >&2
   exit 2
 }
 
@@ -122,11 +123,11 @@ while IFS= read -r f; do
   content=$(git show ":$f" 2>/dev/null || cat "$f" 2>/dev/null || true)
   [ -z "$content" ] && continue
   # reusable workflow を呼ぶだけのジョブには timeout-minutes を設定できないため、runs-on を持つ workflow だけを対象にする。
-  if printf '%s' "$content" | grep -qE '^[[:space:]]*runs-on[[:space:]]*:' \
-    && ! printf '%s' "$content" | grep -qE '^[[:space:]]*timeout-minutes[[:space:]]*:'; then
+  if grep -qE '^[[:space:]]*runs-on[[:space:]]*:' <<< "$content" \
+    && ! grep -qE '^[[:space:]]*timeout-minutes[[:space:]]*:' <<< "$content"; then
     hard_violations+=("$f  [新規 workflow に timeout-minutes が必要 — cicd.md CI方針]")
   fi
-  if ! printf '%s' "$content" | grep -qE '^concurrency[[:space:]]*:'; then
+  if ! grep -qE '^concurrency[[:space:]]*:' <<< "$content"; then
     hard_violations+=("$f  [新規 workflow に concurrency が必要 — cicd.md CI方針]")
   fi
 done <<< "$added_workflows"
@@ -154,6 +155,7 @@ if [ "$hard_n" -gt 0 ]; then
       done
     fi
     printf '\n意味解釈が必要なルールは本 hook 対象外。pre-commit-claude-audit.sh で別途確認される。\n'
+    printf '%s\n' "$KN_COMMIT_HANDOFF_BAN"
   } >&2
   exit 2
 fi

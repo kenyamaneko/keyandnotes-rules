@@ -47,6 +47,11 @@ main() {
     return "$STATUS_FAILURE"
   fi
 
+  if has_commit_command_for_user "$message"; then
+    printf '%s\n' "$COMMIT_REQUEST_REASON"
+    return "$STATUS_VIOLATION"
+  fi
+
   if [ -n "$html_file" ] && [ ! -f "$html_file" ]; then
     printf '報告用の HTML のファイル (%s) が無い。2 つ目の引数に、HTML のファイルの正しい場所を渡す。\n' "$html_file" >&2
     return "$STATUS_FAILURE"
