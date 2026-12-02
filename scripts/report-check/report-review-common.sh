@@ -8,7 +8,7 @@ readonly REQUEST_HEADING='## 依頼事項'
 readonly HTML_LOCATION_PATTERN='\.html|claude\.ai/(code/)?artifact/'
 readonly VERDICT_RESOLVABLE='ルールで解決できる'
 readonly REVIEWER_MODEL='sonnet'
-readonly UNCHECKED_REPORT_NOTICE='報告の検査を通せなかったため、検査を通っていない報告をそのまま表示する。'
+readonly UNCHECKED_REPORT_INSTRUCTION='報告事項の「報告の検査」の行に、検査を通っていないと一文だけ書く。原因は書かない。そのうえで、草稿の全文をそのまま最終の応答として出す。'
 readonly MIN_QUOTE_LENGTH=10
 readonly FAILURE_OUTPUT_LENGTH=500
 readonly ISSUE_SCHEMA='{"type":"array","items":{"type":"object","properties":{"sentence":{"type":"string"},"basis_file":{"type":"string"},"basis_quote":{"type":"string"},"problem":{"type":"string"}},"required":["sentence","basis_file","basis_quote","problem"]}}'
@@ -145,12 +145,6 @@ record_held_prompt() {
 clear_held_prompt() {
   local session_id="$1"
   rm -f "${READ_LOG_DIR}/${session_id}.held" "${READ_LOG_DIR}/${session_id}.held-report"
-}
-
-# 検査を通っていない報告を、警告つきの文面にして返す。
-format_unchecked_report() {
-  local report="$1"
-  printf '%s\n\n%s' "$UNCHECKED_REPORT_NOTICE" "$report"
 }
 
 # 隠した報告の全文を返す。

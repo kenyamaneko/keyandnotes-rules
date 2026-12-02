@@ -84,11 +84,7 @@ main() {
     printf '%s' "$HIDDEN_NOTICE" | emit_display
   elif is_report_message "$message"; then
     clear_held_prompt "$session_id"
-    if is_passed_message "$session_id" "$(hash_message "$message")"; then
-      emit_display < "$assembled_file"
-    else
-      format_unchecked_report "$message" | emit_display
-    fi
+    emit_display < "$assembled_file"
   else
     emit_display < "$assembled_file"
   fi

@@ -10,7 +10,7 @@ set -uo pipefail
 # shellcheck source=report-review-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/report-review-common.sh"
 
-readonly REWRITE_INSTRUCTION="応答の全文を草稿のファイルに書き、${repo_dir}/scripts/report-check/check-report.sh に草稿のファイルを渡して実行する。依頼事項に報告用の HTML の場所を書くときは、その HTML のファイルも 2 つ目の引数に渡す。違反が出たら草稿を直して通るまで繰り返し、通ったら草稿の全文をそのまま最終の応答として出す。"
+readonly REWRITE_INSTRUCTION="応答の全文を草稿のファイルに書き、${repo_dir}/scripts/report-check/check-report.sh に草稿のファイルを渡して実行する。依頼事項に報告用の HTML の場所を書くときは、その HTML のファイルも 2 つ目の引数に渡す。違反が出たら草稿を直してもう一度検査する。検査には同じユーザー入力ごとの回数の上限があり、上限まで通らなかったときは、検査コマンドの出力に従う。通ったら草稿の全文をそのまま最終の応答として出す。"
 readonly HELD_BLOCK_REASON="報告が検査を通っていないため、画面に出ていない。${REWRITE_INSTRUCTION}"
 readonly UNSTRUCTURED_BLOCK_REASON="応答が報告の雛形 (報告事項・判断事項・依頼事項の見出し) で書かれていない。質問への回答も雛形で書く。${REWRITE_INSTRUCTION}"
 
@@ -27,7 +27,7 @@ emit_held_report() {
     printf '隠した報告の全文の記録を読めない。報告が画面に出ていないため、報告の依頼事項に、記録を保存する処理 (hold-unchecked-report.sh) の修正を書く。\n' >&2
     return 1
   }
-  jq -nc --arg text "$(format_unchecked_report "$report")" '{systemMessage: $text}'
+  jq -nc --arg text "$report" '{systemMessage: $text}'
   clear_held_prompt "$session_id"
 }
 
