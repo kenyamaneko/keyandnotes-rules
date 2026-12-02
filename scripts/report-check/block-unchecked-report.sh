@@ -38,7 +38,7 @@ main() {
   session_id=$(printf '%s' "$input" | jq -r '.session_id')
   prompt_id=$(read_current_prompt_id "$session_id")
 
-  if has_commit_command_for_user "$message"; then
+  if has_commit_command_for_user "$message" "$session_id"; then
     if has_blocks_remaining "$session_id" "$prompt_id"; then
       emit_block "$session_id" "$prompt_id" "${COMMIT_REQUEST_REASON}${REWRITE_INSTRUCTION}"
     fi

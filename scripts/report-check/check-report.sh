@@ -48,7 +48,7 @@ main() {
     return "$STATUS_FAILURE"
   fi
 
-  if has_commit_command_for_user "$message"; then
+  if has_commit_command_for_user "$message" "$session_id"; then
     printf '%s\n' "$COMMIT_REQUEST_REASON"
     return "$STATUS_VIOLATION"
   fi

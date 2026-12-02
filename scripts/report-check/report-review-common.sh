@@ -49,9 +49,18 @@ has_html_location_in_request() {
   grep -qE -- "$HTML_LOCATION_PATTERN" <<< "$(printf '%s\n' "$message" | extract_section "$REQUEST_HEADING")"
 }
 
-# ユーザーにコミットを実行させる依頼を止めるため、依頼事項か判断事項に git commit のコマンドがあるかを返す。
+readonly COMMAND_REQUEST_PATTERN='コマンド.{0,10}(渡|ちょうだい|頂戴|ください|くれ|教え|出して|見せ)'
+
+# ユーザーがコマンドを頼んだときは、コミットのコマンドを渡してよいため、現在のユーザー入力がコマンドを頼んでいるかを返す。
+is_command_requested() {
+  local session_id="$1"
+  grep -qE -- "$COMMAND_REQUEST_PATTERN" <<< "$(read_current_prompt_text "$session_id")"
+}
+
+# ユーザーにコミットを実行させる依頼を止めるため、ユーザーがコマンドを頼んでいないときに、依頼事項か判断事項に git commit のコマンドがあるかを返す。
 has_commit_command_for_user() {
-  local message="$1" section
+  local message="$1" session_id="$2" section
+  is_command_requested "$session_id" && return 1
   section=$(printf '%s\n' "$message" | extract_section "$REQUEST_HEADING"
     printf '%s\n' "$message" | extract_decision_section)
   # バッククォートで閉じたコマンドも判定できるようにするため、バッククォートは空白にする。

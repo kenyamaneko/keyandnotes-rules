@@ -76,7 +76,7 @@ main() {
   prompt_id=$(read_current_prompt_id "$session_id")
 
   # コミットのコマンドは検査の失敗や差し戻しの上限があっても画面に出さないため、あとで表示する記録を残さずに隠す。
-  if has_commit_command_for_user "$message"; then
+  if has_commit_command_for_user "$message" "$session_id"; then
     printf '%s' "$HIDDEN_NOTICE" | emit_display
   elif should_hold_message "$message" "$session_id" "$prompt_id"; then
     record_held_prompt "$session_id" "$prompt_id" "$message"
