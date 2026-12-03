@@ -3,10 +3,11 @@
 # 使い方: check-report.sh <草稿のファイル> [報告用の HTML のファイル]。草稿には最終の応答の全文を書く。
 # 依頼事項に報告用の HTML の場所を書く報告は、その HTML のファイルも渡して、報告と一緒に検査する。
 # 通れば、草稿の記録を残して 0 を返す。違反があれば指摘を出して 1、検査の失敗や前提の欠落は 2 を返す。
+# 上限の回数目の検査で指摘が残るときは、指摘を出さず、検査を通っていないことの記録を残して 2 を返す。
 
 set -uo pipefail
 
-readonly MAX_CHECKS_PER_PROMPT=5
+readonly MAX_CHECKS_PER_PROMPT=2
 readonly STATUS_VIOLATION=1
 readonly STATUS_FAILURE=2
 
@@ -32,7 +33,7 @@ main() {
   # 検査の失敗が続いたときに費用が増え続けるのを防ぐため、同じユーザー入力への検査に上限を置く。
   local checks_file="${READ_LOG_DIR}/${session_id}.checks"
   if [ "$(count_lines_in_log "$checks_file" "$prompt_id")" -ge "$MAX_CHECKS_PER_PROMPT" ]; then
-    printf '同じユーザー入力への検査が上限 (%s 回) に達した。報告の依頼事項に、検査が通らない原因を書く。\n' "$MAX_CHECKS_PER_PROMPT" >&2
+    printf '同じユーザー入力への検査が上限 (%s 回) に達した。%s\n' "$MAX_CHECKS_PER_PROMPT" "$UNCHECKED_REPORT_INSTRUCTION" >&2
     record_check_failure "$session_id" "$prompt_id"
     return "$STATUS_FAILURE"
   fi
@@ -47,7 +48,7 @@ main() {
     return "$STATUS_FAILURE"
   fi
 
-  if has_commit_command_for_user "$message"; then
+  if has_commit_command_for_user "$message" "$session_id"; then
     printf '%s\n' "$COMMIT_REQUEST_REASON"
     return "$STATUS_VIOLATION"
   fi
@@ -71,6 +72,12 @@ main() {
   reasons=$(review_message "$message" "$session_id" "$prompt_id" "$html")
   review_status=$?
   if [ "$review_status" -ne 0 ]; then
+    record_check_failure "$session_id" "$prompt_id"
+    return "$STATUS_FAILURE"
+  fi
+
+  if [ -n "$reasons" ] && [ "$(count_lines_in_log "$checks_file" "$prompt_id")" -ge "$MAX_CHECKS_PER_PROMPT" ]; then
+    printf '同じユーザー入力への検査が上限 (%s 回) に達し、指摘が残っている。%s\n' "$MAX_CHECKS_PER_PROMPT" "$UNCHECKED_REPORT_INSTRUCTION" >&2
     record_check_failure "$session_id" "$prompt_id"
     return "$STATUS_FAILURE"
   fi

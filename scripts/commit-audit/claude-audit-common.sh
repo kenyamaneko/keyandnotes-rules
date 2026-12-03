@@ -11,7 +11,7 @@ readonly KN_LIMIT_RELEASE_PHRASE='コミット前監査の上限を解除'
 # 利用者の解除で全リポジトリの回数をまとめて消せるようにするため、回数はリポジトリの外の一か所に置く。
 readonly KN_COMMIT_ATTEMPT_DIR="${HOME}/.claude/kn-commit-audit-attempts"
 
-readonly KN_COMMIT_HANDOFF_BAN='コミットは Claude Code から実行します。監査を通せないときも、コミットのコマンドをユーザーに渡して実行を頼まないでください。'
+readonly KN_COMMIT_HANDOFF_BAN='コミットは Claude Code から実行します。ユーザーがコマンドを頼んだときを除き、監査を通せないときも、コミットのコマンドをユーザーに渡して実行を頼まないでください。'
 readonly KN_LIMIT_REACHED_INSTRUCTION="コミット前の監査を ${KN_MAX_COMMIT_ATTEMPTS} 回通せませんでした。修正と再コミットを止め、残っている指摘と、ルールの修正を含む方針の見直しの案をユーザーに相談してください。コミットを再開できるのは、ユーザーが Claude Code の入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力したあとです。${KN_COMMIT_HANDOFF_BAN}"
 
 # git と副コマンドの間に置ける -C <dir>・-c <key=value> (引数は quote を消した後に空になりうる)。

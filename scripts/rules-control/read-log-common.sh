@@ -12,3 +12,11 @@ read_current_prompt_id() {
   transcript_file=$(ls "${CLAUDE_PROJECTS_DIR}"/*/"${session_id}.jsonl" 2>/dev/null | head -n 1)
   grep -F -- "$HUMAN_ENTRY_MARKER" "$transcript_file" | tail -n 1 | jq -r '.uuid'
 }
+
+# 現在のユーザー入力の本文を返す。人が送った最後の発言の本文を、記録のファイルから読む。
+read_current_prompt_text() {
+  local session_id="$1" transcript_file
+  transcript_file=$(ls "${CLAUDE_PROJECTS_DIR}"/*/"${session_id}.jsonl" 2>/dev/null | head -n 1)
+  grep -F -- "$HUMAN_ENTRY_MARKER" "$transcript_file" | tail -n 1 \
+    | jq -r '.message.content | if type == "string" then . else map(.text? // "") | join("\n") end'
+}
