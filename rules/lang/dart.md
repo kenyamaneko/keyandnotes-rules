@@ -5,7 +5,7 @@
 - 純 Dart パッケージは `package:test`、Flutter アプリとプラグインは `flutter_test` を用いる
 - GUI テストの原則は testing.md「GUI (画面) のテスト」に従い、ウィジェットテストで実装する
   - 要素は `find.text` / `find.bySemanticsLabel` で探す。`Key` による検索は最終手段にする
-  - 操作は `tester.tap` / `tester.enterText` など実際のユーザー操作として発火させる。コールバックを直接呼ばない
+  - 操作は `tester.tap` / `tester.enterText` など実際のユーザー操作として発火させる
 - データ駆動は、ケースのレコードのリストを `for` で回して `test` を生成する
 - テストの命名は testing.md「テストの命名」を次のとおり割り当てる
   - `[区分:大機能(:中機能)]小機能` = 最も外側の `group` (例: `group('[本体:注文]送料計算')`)
