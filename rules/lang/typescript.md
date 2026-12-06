@@ -22,8 +22,9 @@
 ## [lang/typescript] テスト方針
 
 - テストランナーは Vitest を用いる (backend / frontend 共通)
-  - ただし、React Native のアプリのテストは Jest で実行する (Detox で iOS シミュレータ上のアプリを操作するテストを含む)
+  - ただし、React Native のアプリのテストは Jest で実行する (Detox で iOS シミュレーター上のアプリを操作するテストを含む)
     - なぜ: React Native のテストの基盤が、Jest (react-native の preset) を前提とするため
+- Detox は、testing.md「複数の作業が同時に実行するテスト」で用意したエミュレーター・シミュレーターの識別子を設定で指定して接続する。iOS のシミュレーターは `ios.simulator` の `device.id` に UDID を指定する。Android のエミュレーターは `android.attached` の `device.adbName` に `emulator-<コンソールポート>` を指定する。値は環境変数から渡す
 - GUI テストの原則は testing.md「GUI (画面) のテスト」に従い、次のツールで実装する
   - React コンポーネントは Testing Library (`@testing-library/react` + `@testing-library/user-event`) で操作する
   - API 通信のモックは MSW で HTTP 境界 (ネットワーク層) をモックする。api クライアント / モジュールを `vi.mock` 等で直接差し替えない
