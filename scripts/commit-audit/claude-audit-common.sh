@@ -145,7 +145,7 @@ kn_write_staged_tree() (
 readonly KN_AUDIT_RECORD_DIR_NAME="kn-commit-audit"
 
 # 大きい変更の監査が打ち切られないようにするため、Claude の監査のフックの制限時間 (秒) は既定の 600 秒より長くする。
-readonly KN_CLAUDE_AUDIT_TIMEOUT_SECONDS=3600
+readonly KN_CLAUDE_AUDIT_TIMEOUT_SECONDS=1800
 
 readonly KN_AUDIT_APPROVAL_WAIT_MINUTES=30
 readonly KN_SECONDS_PER_MINUTE=60
