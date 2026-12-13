@@ -1,3 +1,10 @@
+---
+paths:
+  - "**/*.{ts,tsx,js,jsx,mjs,cjs,py,go,cs,kt,kts,java,swift,dart,rs,rb,sh,sql,css,scss,html,astro,vue,svelte,graphql}"
+  - "**/*.{tf,tfvars,hcl,tfbackend,yaml,yml,toml,json,xml,plist,properties,gradle,rules}"
+  - "**/{Makefile,Dockerfile}"
+---
+
 > NOTE: このファイルは原則として人間が運用する。例外的に許可があった場合のみClaude Codeが修正しても良い。
 
 # システム設計

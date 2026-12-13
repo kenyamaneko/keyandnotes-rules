@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# このリポジトリのフックを Claude Code の設定ファイル (既定は ~/.claude/settings.json) に登録し、git のフックの置き場を設定する。
+# このリポジトリのフックを Claude Code の設定ファイル (既定は ~/.claude/settings.json) に登録し、パス指定付きのルールとスキルのリンクを設定ファイルと同じフォルダに作り、git のフックの置き場を設定する。
 
 set -euo pipefail
 
@@ -46,6 +46,33 @@ registered=$(jq \
 
 printf '%s\n' "$registered" > "$settings_file"
 printf 'フックを登録した: %s\n' "$settings_file"
+
+# どのリポジトリの会話でも読み込まれるようにするため、パス指定付きのルールとスキルは利用者の設定のフォルダにリンクする。
+claude_dir="$(dirname "$settings_file")"
+rules_dir="$(dirname "$git_common_dir")/rules"
+rule_links_dir="${claude_dir}/rules/keyandnotes-rules"
+
+mkdir -p "$rule_links_dir" "${claude_dir}/skills"
+# 移したか消したルールのリンクを残さないため、作り直す前に消す。
+find "$rule_links_dir" -type l -delete
+while IFS= read -r rule; do
+  [ "$(head -n 2 "$rule")" = $'---\npaths:' ] || continue
+  link="${rule_links_dir}/${rule#"${rules_dir}/"}"
+  mkdir -p "$(dirname "$link")"
+  ln -s "$rule" "$link"
+done < <(find "$rules_dir" -type f -name '*.md')
+printf 'ルールのリンクを作った: %s\n' "$rule_links_dir"
+
+for skill in "$rules_dir"/skills/*/; do
+  link="${claude_dir}/skills/$(basename "$skill")"
+  # 同じ名前の利用者のスキルを壊さないため、リンクでないものがあるときは中止する。
+  if [ -e "$link" ] && [ ! -L "$link" ]; then
+    printf '%s がリンクでないため、スキルのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$link" >&2
+    exit 1
+  fi
+  ln -sfn "${skill%/}" "$link"
+done
+printf 'スキルのリンクを作った: %s\n' "${claude_dir}/skills"
 
 # どのリポジトリの git commit にも、コミット前の監査を通ったかの確認を効かせるため、git のフックの置き場を全リポジトリ共通で指定する。
 git config --global core.hooksPath "${scripts_dir}/git-hooks"

@@ -1,3 +1,8 @@
+---
+paths:
+  - "**/*.{ts,tsx,js,jsx,mjs,cjs,py,go,cs,kt,kts,java,swift,dart,rs,rb,sh,sql,graphql,prisma,rules}"
+---
+
 > NOTE: このファイルは原則として人間が運用する。例外的に許可があった場合のみClaude Codeが修正しても良い。
 
 # データ設計
