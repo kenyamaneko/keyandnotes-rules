@@ -196,9 +196,9 @@ Aこのままだとーー
 B修正すればよくなるけど、ーーを書き換える手間が発生
 みたいな二択ならユーザーに聞かずBを選択するなど
 根拠にしてよいのは、読んだファイルに書かれた条文だけである。項目ごとに verdict を次のどちらかにする。
-- ${VERDICT_RESOLVABLE}: 根拠の条文が読んだファイルにあり、その条文が選ぶ案を決めている。
-- 聞いてよい: 根拠の条文を示せない。
-verdict が「${VERDICT_RESOLVABLE}」のときは、basis_file に根拠のファイルの絶対パス、basis_quote に根拠の条文を一行分そのまま (要約や複数行の連結をせず) 引用し、chosen_option に選ぶ案の記号を書く。
+- ${VERDICT_RESOLVABLE}: 根拠の条文が読んだファイルにあり、その条文が選ぶ案を決めている。または、項目が聞いていることが、${principles_file} の「## [base] ユーザーとClaudeの責務分担」の節が Claude が決めると定める実装方法に当たる。
+- 聞いてよい: 上のどちらにも当たらない。
+verdict が「${VERDICT_RESOLVABLE}」のときは、basis_file に根拠のファイルの絶対パス、basis_quote に根拠の条文を一行分そのまま (要約や複数行の連結をせず) 引用し、chosen_option に選ぶ案の記号を書く。条文が案を選ばず、項目が実装方法に当たるときは、basis_quote に Claude が決めると定める条文を引用し、chosen_option を空文字にする。
 verdict が「聞いてよい」のときは、basis_file・basis_quote・chosen_option を空文字にする。
 
 検査2: 報告全体 (判断事項以外を含む) と、報告用の HTML があればその本文に、${principles_file} の「## [base] ユーザーへの報告と質問」の節のうち、報告を簡潔に書くことに関わる条文へ違反している文があれば、concise_issues に書く。節の条文を上から一つずつ報告と HTML に当てはめて、見落としをなくす。
@@ -288,7 +288,7 @@ count_lines_in_log() {
 }
 
 collect_decision_reasons() {
-  local review_json="$1" item quote number basis_file chosen_option explanation
+  local review_json="$1" item quote number basis_file chosen_option explanation resolution
   while IFS= read -r item; do
     quote=$(printf '%s' "$item" | jq -r '.basis_quote')
     is_quote_in_rules "$quote" || continue
@@ -296,8 +296,10 @@ collect_decision_reasons() {
     basis_file=$(printf '%s' "$item" | jq -r '.basis_file')
     chosen_option=$(printf '%s' "$item" | jq -r '.chosen_option')
     explanation=$(printf '%s' "$item" | jq -r '.explanation')
-    printf '判断事項 %s は、ルールで解決できる。ユーザーに聞かず案%sで解決して報告事項に書く。根拠 (%s): %s\n%s\n\n' \
-      "$number" "$chosen_option" "$basis_file" "$quote" "$explanation"
+    resolution="案${chosen_option}で"
+    [ -n "$chosen_option" ] || resolution=" Claude が案を選んで"
+    printf '判断事項 %s は、ルールで解決できる。ユーザーに聞かず%s解決して報告事項に書く。根拠 (%s): %s\n%s\n\n' \
+      "$number" "$resolution" "$basis_file" "$quote" "$explanation"
   done < <(printf '%s' "$review_json" | jq -c --arg verdict "$VERDICT_RESOLVABLE" '.items[] | select(.verdict == $verdict)')
 }
 
