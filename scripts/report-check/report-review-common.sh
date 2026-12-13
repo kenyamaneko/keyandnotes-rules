@@ -30,6 +30,15 @@ documentation_file="${rules_dir}/documentation.md"
 notation_table_file="${rules_dir}/notation-table.md"
 report_template_file="${templates_dir}/report.template.md"
 
+# 呼び出したリポジトリの固有のルールにもユーザーの判断を求める条文があるため、共通ルールと一緒にレビュアーに検索させる。
+caller_repo_dir="$(git rev-parse --show-toplevel 2>/dev/null)"
+reviewer_dirs=("$repo_dir")
+ask_clause_dirs="$rules_dir"
+if [ -n "$caller_repo_dir" ] && [ -d "${caller_repo_dir}/rules" ] && [ "${caller_repo_dir}/rules" != "$rules_dir" ]; then
+  reviewer_dirs+=("${caller_repo_dir}/rules")
+  ask_clause_dirs+=" と ${caller_repo_dir}/rules"
+fi
+
 extract_section() {
   local heading="$1"
   awk -v heading="$heading" '
@@ -197,7 +206,8 @@ B修正すればよくなるけど、ーーを書き換える手間が発生
 みたいな二択ならユーザーに聞かずBを選択するなど
 根拠にしてよいのは、読んだファイルに書かれた条文だけである。項目ごとに verdict を次のどちらかにする。
 - ${VERDICT_RESOLVABLE}: 根拠の条文が読んだファイルにあり、その条文が選ぶ案を決めている。または、項目が聞いていることが、${principles_file} の「## [base] ユーザーとClaudeの責務分担」の節が Claude が決めると定める実装方法に当たる。
-- 聞いてよい: 上のどちらにも当たらない。
+- 聞いてよい: 上のどちらにも当たらないか、項目が聞いていることについて、ユーザーの確認・判断・許可・承認を求める条文がある。
+項目が実装方法に当たると判定する前に、${ask_clause_dirs} の下の *.md を Grep で「ユーザー|承認|許可|人が」と検索し、項目が聞いていることに当たる条文がないかを確かめる。当たる条文があるときは、実装方法に当たっても verdict を「聞いてよい」にする。
 verdict が「${VERDICT_RESOLVABLE}」のときは、basis_file に根拠のファイルの絶対パス、basis_quote に根拠の条文を一行分そのまま (要約や複数行の連結をせず) 引用し、chosen_option に選ぶ案の記号を書く。条文が案を選ばず、項目が実装方法に当たるときは、basis_quote に Claude が決めると定める条文を引用し、chosen_option を空文字にする。
 verdict が「聞いてよい」のときは、basis_file・basis_quote・chosen_option を空文字にする。
 
@@ -242,7 +252,7 @@ record_reviewer_id() {
   printf '%s\n' "$reviewer_id" > "${READ_LOG_DIR}/${session_id}.${prompt_id}.reviewer"
 }
 
-# 子プロセスが親のフック・MCP・スキルを読み込むと遅く高価になるうえ再帰するため、設定の読み込みを切り、ツールを Read だけにする。
+# 子プロセスが親のフック・MCP・スキルを読み込むと遅く高価になるうえ再帰するため、設定の読み込みを切り、ツールを Read と Grep だけにする。
 run_reviewer() {
   local prompt="$1" reviewer_id="$2"
   # 残るレビュアーの会話の記録先が検査のたびに増えないようにするため、毎回同じ作業ディレクトリで動かす。
@@ -258,8 +268,8 @@ run_reviewer() {
       --setting-sources "" \
       --strict-mcp-config \
       --disable-slash-commands \
-      --tools Read \
-      --add-dir "$repo_dir" \
+      --tools "Read,Grep" \
+      --add-dir "${reviewer_dirs[@]}" \
       --output-format json \
       --json-schema "$REVIEW_SCHEMA" \
       ${resume_args[@]+"${resume_args[@]}"} < /dev/null
