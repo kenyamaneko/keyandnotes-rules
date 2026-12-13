@@ -188,11 +188,13 @@ is_prompt_held() {
   [ "$(cat "${READ_LOG_DIR}/${session_id}.held" 2>/dev/null)" = "$prompt_id" ]
 }
 
+# 報告の雛形は毎回の発言に添えないため、報告を書くたびに読んだかを確かめる。判断事項がある報告は、ルールに照らして見直せるように、ルールの階層と判断の分担を定めたファイルも読んだかを確かめる。
 list_unread_rule_files() {
-  local session_id="$1" prompt_id="$2"
+  local session_id="$1" prompt_id="$2" message="$3"
   local log_file="${READ_LOG_DIR}/${session_id}.tsv"
-  local required_file
-  for required_file in "$principles_file" "$report_template_file"; do
+  local required_file required_files=("$report_template_file")
+  has_decision_items "$message" && required_files+=("$principles_file")
+  for required_file in "${required_files[@]}"; do
     grep -qxF -- "${prompt_id}"$'\t'"${required_file}" "$log_file" 2>/dev/null || printf '%s\n' "$required_file"
   done
 }
@@ -341,17 +343,7 @@ collect_issue_reasons() {
 # 呼び出し側が違反と検査の失敗を見分けられるよう、違反の指摘は標準出力に出し、検査の失敗は標準エラー出力に出して 2 を返す。
 review_message() {
   local message="$1" session_id="$2" prompt_id="$3" html="${4:-}"
-  local reasons="" unread_files reviewer_output reviewer_status review_json responded_reviewer_id
-
-  if has_decision_items "$message"; then
-    unread_files=$(list_unread_rule_files "$session_id" "$prompt_id")
-    if [ -n "$unread_files" ]; then
-      reasons+="このターンで次のファイルを Read していない。Read してから、判断事項に出す内容をルールに照らして見直す。
-${unread_files}
-
-"
-    fi
-  fi
+  local reasons="" reviewer_output reviewer_status review_json responded_reviewer_id
 
   add_project_rules_dirs "$session_id" || return 2
 

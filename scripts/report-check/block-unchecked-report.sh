@@ -10,7 +10,7 @@ set -uo pipefail
 # shellcheck source=report-review-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/report-review-common.sh"
 
-readonly REWRITE_INSTRUCTION="応答の全文を草稿のファイルに書き、${repo_dir}/scripts/report-check/check-report.sh に草稿のファイルを渡して実行する。依頼事項に報告用の HTML の場所を書くときは、その HTML のファイルも 2 つ目の引数に渡す。違反が出たら草稿を直してもう一度検査する。検査には同じユーザー入力ごとの回数の上限があり、上限まで通らなかったときは、検査コマンドの出力に従う。通ったら草稿の全文をそのまま最終の応答として出す。"
+readonly REWRITE_INSTRUCTION="${report_template_file} を Read し、応答の全文を草稿のファイルに書き、${repo_dir}/scripts/report-check/check-report.sh に草稿のファイルを渡して実行する。依頼事項に報告用の HTML の場所を書くときは、その HTML のファイルも 2 つ目の引数に渡す。違反が出たら草稿を直してもう一度検査する。検査には同じユーザー入力ごとの回数の上限があり、上限まで通らなかったときは、検査コマンドの出力に従う。通ったら草稿の全文をそのまま最終の応答として出す。"
 readonly HELD_BLOCK_REASON="報告が検査を通っていないため、画面に出ていない。${REWRITE_INSTRUCTION}"
 readonly UNSTRUCTURED_BLOCK_REASON="作業の結果を伝える応答が、報告の雛形 (報告事項・判断事項・依頼事項の見出し) で書かれていない。${REWRITE_INSTRUCTION}"
 

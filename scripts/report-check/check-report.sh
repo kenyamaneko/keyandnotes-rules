@@ -3,6 +3,7 @@
 # 使い方: check-report.sh <草稿のファイル> [報告用の HTML のファイル]。草稿には最終の応答の全文を書く。
 # 依頼事項に報告用の HTML の場所を書く報告は、その HTML のファイルも渡して、報告と一緒に検査する。
 # 通れば、草稿の記録を残して 0 を返す。違反があれば指摘を出して 1、検査の失敗や前提の欠落は 2 を返す。
+# 読むべきファイルを読んでいないときは、検査の回数に数えずに 1 を返す。
 # 上限の回数目の検査で指摘が残るときは、指摘を出さず、検査を通っていないことの記録を残して 2 を返す。
 
 set -uo pipefail
@@ -37,11 +38,18 @@ main() {
     record_check_failure "$session_id" "$prompt_id"
     return "$STATUS_FAILURE"
   fi
+
+  local html_file="${2:-}" message unread_files html="" reasons review_status
+  message=$(cat "$draft_file")
+
+  unread_files=$(list_unread_rule_files "$session_id" "$prompt_id" "$message")
+  if [ -n "$unread_files" ]; then
+    printf 'このターンで次のファイルを Read していない。Read してから、報告をルールと雛形に照らして見直す。\n%s\n' "$unread_files"
+    return "$STATUS_VIOLATION"
+  fi
+
   mkdir -p "$READ_LOG_DIR"
   printf '%s\n' "$prompt_id" >> "$checks_file"
-
-  local html_file="${2:-}" message html="" reasons review_status
-  message=$(cat "$draft_file")
 
   if ! is_report_message "$message"; then
     printf '草稿に「%s」「%s」「%s」のいずれの見出しも無い。報告の雛形で書いた応答の全文を草稿に書く。\n' "$REPORT_HEADING" "$DECISION_HEADING" "$REQUEST_HEADING" >&2
