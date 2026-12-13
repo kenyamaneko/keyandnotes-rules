@@ -290,7 +290,7 @@ run_auditor() {
     restart_hint=" 最初から審査し直すときは、${state_file} を削除してください。"
   fi
   # 親のフックが監査の出力を報告の雛形でないとして差し戻すのを防ぐため、フックを切る。
-  # メインセッションの設定で監査の Claude のモデル・推論の強さ・相談役のモデル・MCP コネクタが変わらないようにするため、設定ファイルと MCP サーバーを読み込ませない。
+  # メインセッションの設定で監査の Claude のモデル・推論の強さ・advisor・MCP コネクタが変わらないようにするため、設定ファイルと MCP サーバーを読み込ませない。
   # 推論の強さは親から引き継いだ環境変数がコマンドの指定より優先されるため、環境変数で指定する。
   out=$(printf '%s' "$prompt" | (cd "$AUDITOR_WORK_DIR" && CLAUDE_CODE_EFFORT_LEVEL="$AUDITOR_EFFORT" CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 claude -p \
     --model "$AUDITOR_MODEL" \
