@@ -600,6 +600,8 @@ if ! kn_is_audit_target "$repos_config" "$repo_name"; then
   reject_staging_with_commit
   exit 0
 fi
+count_commit_attempt
+reject_staging_with_commit
 git_dir=$(git rev-parse --path-format=absolute --git-dir) || fail_closed 'commit 先の git ディレクトリを求められない。'
 # 同じワークツリーの監査が重なると審査の記録を互いに上書きするため、監査の最初から最後まで 1 つだけにする。監査の Claude も 7 を引き継ぐため、監査の Claude が残っている間もロックは外れない。
 exec 7> "${git_dir}/${AUDIT_LOCK_FILE_NAME}" || fail_closed '監査のロックのファイルを開けない。'
@@ -609,8 +611,6 @@ case $? in
   1) reject_command 'このワークツリーでは別のコミット前の監査が実行中のため、コミットを止めた。実行中の監査が終わってから、もう一度コミットしてください。' ;;
   *) fail_closed '監査のロックを取れない。' ;;
 esac
-count_commit_attempt
-reject_staging_with_commit
 mkdir -p "$AUDIT_LOG_DIR" || fail_closed "監査ログの置き場 (${AUDIT_LOG_DIR}) を作れない。"
 audit_outcome="監査不能"
 
