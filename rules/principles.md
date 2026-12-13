@@ -39,6 +39,10 @@
 
 避ける表記と使う表記は @notation-table.md に従う。
 
+## [base] ルールの追加と変更
+
+ルールの追加・変更を提案するときは、rule-change.md を読んで従う。
+
 ## [base] 実装フロー
 
 - 開発は GitHub Issue を起点に行う
