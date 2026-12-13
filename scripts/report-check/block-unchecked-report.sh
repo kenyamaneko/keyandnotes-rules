@@ -18,8 +18,51 @@ readonly UNSTRUCTURED_BLOCK_REASON="作業の結果を伝える応答が、報�
 readonly WORK_TOOL_PATTERN='^(Edit|Write|NotebookEdit)$|^mcp__.+__(slack_|notion-calendar-|notion-|db_)?(batch|create|update|edit|delete|send|publish|upload|write|reply|forward|trash|move|share|schedule|respond)'
 readonly TEST_BUILD_COMMANDS='make|pytest|bats|xcodebuild|(\./)?gradlew|(go|dotnet|flutter|cargo)[[:space:]]+(test|build|publish)|(npm|pnpm|yarn)[[:space:]]+(run|test|build)|npx[[:space:]]+(jest|vitest|playwright)|(uv|poetry)[[:space:]]+run[[:space:]]+pytest|docker[[:space:]]+(build|push)'
 readonly REPOSITORY_CHANGE_COMMANDS="git${KN_GIT_GLOBAL_OPTS}[[:space:]]+(commit|push|merge|rebase|revert|cherry-pick|reset|rm|mv)|rm|mv|sed[[:space:]]+-i"
-readonly EXTERNAL_CHANGE_COMMANDS='gh[[:space:]]+(pr|issue|release|repo|label)[[:space:]]+(create|comment|edit|merge|close|reopen|ready|review|delete)|gh[[:space:]]+(workflow[[:space:]]+run|run[[:space:]]+(rerun|cancel))|gh[[:space:]]+api[[:space:]][^;&|]*[[:space:]](-X|--method|-f|-F)|terraform[[:space:]]+(apply|destroy|import)|kubectl[[:space:]]+(apply|create|delete|patch|scale)|firebase[[:space:]]+deploy|gcloud[[:space:]][^;&|]*[[:space:]](deploy|create|update|delete)'
-readonly WORK_COMMAND_PATTERN="(^|[;&|(])[[:space:]]*(${TEST_BUILD_COMMANDS}|${REPOSITORY_CHANGE_COMMANDS}|${EXTERNAL_CHANGE_COMMANDS})([[:space:];&|)]|\$)"
+readonly EXTERNAL_CHANGE_COMMANDS='gh[[:space:]]+(pr|issue|release|repo|label)[[:space:]]+(create|comment|edit|merge|close|reopen|ready|review|delete)|gh[[:space:]]+(workflow[[:space:]]+run|run[[:space:]]+(rerun|cancel))|terraform[[:space:]]+(apply|destroy|import)|kubectl[[:space:]]+(apply|create|delete|patch|scale)|firebase[[:space:]]+deploy|gcloud[[:space:]][^;&|]*[[:space:]](deploy|create|update|delete)'
+readonly WORK_COMMAND_PATTERN="^[[:space:]]*(${TEST_BUILD_COMMANDS}|${REPOSITORY_CHANGE_COMMANDS}|${EXTERNAL_CHANGE_COMMANDS})([[:space:]]|\$)"
+
+# ヘルプの表示・ドライラン・一覧の表示は何も変えないため、作業にあたる操作から除く。
+readonly READ_ONLY_OPTION_PATTERN='[[:space:]](-help|--help|--dry-run(=client|=server)?|--collect-only)([[:space:]]|$)'
+readonly READ_ONLY_COMMAND_PATTERN='^[[:space:]]*([^[:space:]]+[[:space:]]+--version|make[[:space:]]+([^[:space:]]+[[:space:]]+)*(-n|--just-print)|(\./)?gradlew[[:space:]]+(tasks|projects|properties|dependencies)|xcodebuild[[:space:]]+([^[:space:]]+[[:space:]]+)*-(list|showBuildSettings|showsdks|showdestinations|version))([[:space:]]|$)|^[[:space:]]*(npm|pnpm|yarn)[[:space:]]+run[[:space:]]*$'
+
+readonly GH_API_COMMAND_PATTERN='^[[:space:]]*gh[[:space:]]+api([[:space:]]|$)'
+readonly GH_API_METHOD_PATTERN='[[:space:]](-X|--method)[=[:space:]]*[^[:space:]]*'
+readonly GH_API_READ_METHOD_PATTERN='(-X|--method)[=[:space:]]*([Gg][Ee][Tt]|[Hh][Ee][Aa][Dd])$'
+readonly GH_API_PARAMETER_PATTERN='[[:space:]](-f|-F|--field|--raw-field|--input)'
+
+# gh api は、HTTP メソッドの指定があれば最後の指定で、無ければパラメータがあるときに POST で送るため、GET か HEAD で送る呼び出しかを返す。
+is_read_only_gh_api() {
+  local segment="$1" method_flag
+  method_flag=$(grep -oE -- "$GH_API_METHOD_PATTERN" <<< "$segment" | tail -n 1)
+  if [ -n "$method_flag" ]; then
+    [[ $method_flag =~ $GH_API_READ_METHOD_PATTERN ]]
+    return
+  fi
+  ! [[ $segment =~ $GH_API_PARAMETER_PATTERN ]]
+}
+
+is_work_segment() {
+  local segment="$1"
+  [[ $segment =~ $READ_ONLY_OPTION_PATTERN ]] && return 1
+  if [[ $segment =~ $GH_API_COMMAND_PATTERN ]]; then
+    ! is_read_only_gh_api "$segment"
+    return
+  fi
+  [[ $segment =~ $WORK_COMMAND_PATTERN ]] && ! [[ $segment =~ $READ_ONLY_COMMAND_PATTERN ]]
+}
+
+# 読み取りの操作と並べて書いた作業を見落とさないため、コマンドを区切りで分けた一つ一つを判定する。
+has_work_command() {
+  local command="$1" continuation=$'\\\n' segment
+  # 行末の \ で次の行に続く操作のオプションを、同じ操作として読むため、行をつなぐ。
+  command=${command//"$continuation"/ }
+  # 引用符で囲んだ HTTP メソッドが、引用符の中身を消す処理で失われないように、引用符を外す。
+  command=$(sed -E "s/(-X|--method)([=[:space:]]*)[\"']([A-Za-z]+)[\"']/\1\2\3/g" <<< "$command")
+  while IFS= read -r segment; do
+    is_work_segment "$segment" && return 0
+  done <<< "$(kn_extract_exec_cmd "$command" | tr ';&|()' '\n')"
+  return 1
+}
 
 # 現在のユーザー入力で、作業にあたる操作をしたかを返す。
 has_work_in_turn() {
@@ -28,7 +71,7 @@ has_work_in_turn() {
   grep -qE -- "$WORK_TOOL_PATTERN" <<< "$(jq -r '.name' <<< "$tool_uses")" && return 0
   while IFS= read -r tool_use; do
     command=$(jq -r '.command // ""' <<< "$tool_use")
-    grep -qE -- "$WORK_COMMAND_PATTERN" <<< "$(kn_extract_exec_cmd "$command")" && return 0
+    has_work_command "$command" && return 0
   done <<< "$tool_uses"
   return 1
 }
