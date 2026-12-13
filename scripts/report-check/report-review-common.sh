@@ -30,6 +30,26 @@ documentation_file="${rules_dir}/documentation.md"
 notation_table_file="${rules_dir}/notation-table.md"
 report_template_file="${templates_dir}/report.template.md"
 
+reviewer_dirs=("$repo_dir")
+ask_clause_dirs="$rules_dir"
+
+# 作業中のリポジトリの固有のルールにもユーザーの判断を求める条文があるため、その置き場を、レビュアーが検索する場所に足す。
+# 検査を別のフォルダに移動して実行しても漏れないようにするため、会話を始めたフォルダと今のフォルダの両方のリポジトリを調べる。
+add_project_rules_dirs() {
+  local session_id="$1" transcript_file start_dir dir project_dir
+  transcript_file=$(find_transcript_file "$session_id")
+  start_dir=$(jq -rn 'first(inputs | select(.cwd != null) | .cwd)' "$transcript_file")
+  if [ -z "$start_dir" ]; then
+    printf '会話の記録ファイルから、会話を始めたフォルダを読めない (session_id: %s)。\n' "$session_id" >&2
+    return 1
+  fi
+  while IFS= read -r project_dir; do
+    [ -d "${project_dir}/rules" ] && [ "${project_dir}/rules" != "$rules_dir" ] || continue
+    reviewer_dirs+=("${project_dir}/rules")
+    ask_clause_dirs+=" と ${project_dir}/rules"
+  done < <(for dir in "$start_dir" "$PWD"; do git -C "$dir" rev-parse --show-toplevel 2>/dev/null; done | sort -u)
+}
+
 extract_section() {
   local heading="$1"
   awk -v heading="$heading" '
@@ -196,9 +216,10 @@ Aこのままだとーー
 B修正すればよくなるけど、ーーを書き換える手間が発生
 みたいな二択ならユーザーに聞かずBを選択するなど
 根拠にしてよいのは、読んだファイルに書かれた条文だけである。項目ごとに verdict を次のどちらかにする。
-- ${VERDICT_RESOLVABLE}: 根拠の条文が読んだファイルにあり、その条文が選ぶ案を決めている。
-- 聞いてよい: 根拠の条文を示せない。
-verdict が「${VERDICT_RESOLVABLE}」のときは、basis_file に根拠のファイルの絶対パス、basis_quote に根拠の条文を一行分そのまま (要約や複数行の連結をせず) 引用し、chosen_option に選ぶ案の記号を書く。
+- ${VERDICT_RESOLVABLE}: 根拠の条文が読んだファイルにあり、その条文が選ぶ案を決めている。または、項目が聞いていることが、${principles_file} の「## [base] ユーザーとClaudeの責務分担」の節が Claude が決めると定める実装方法に当たる。
+- 聞いてよい: 上のどちらにも当たらないか、項目が聞いていることについて、ユーザーの確認・判断・許可・承認を求める条文がある。
+項目が実装方法に当たると判定する前に、${ask_clause_dirs} の下の *.md を Grep で「ユーザー|承認|許可|人が」と検索し、項目が聞いていることに当たる条文がないかを確かめる。当たる条文があるときは、実装方法に当たっても verdict を「聞いてよい」にする。
+verdict が「${VERDICT_RESOLVABLE}」のときは、basis_file に根拠のファイルの絶対パス、basis_quote に根拠の条文を一行分そのまま (要約や複数行の連結をせず) 引用し、chosen_option に選ぶ案の記号を書く。条文が案を選ばず、項目が実装方法に当たるときは、basis_quote に Claude が決めると定める条文を引用し、chosen_option を空文字にする。
 verdict が「聞いてよい」のときは、basis_file・basis_quote・chosen_option を空文字にする。
 
 検査2: 報告全体 (判断事項以外を含む) と、報告用の HTML があればその本文に、${principles_file} の「## [base] ユーザーへの報告と質問」の節のうち、報告を簡潔に書くことに関わる条文へ違反している文があれば、concise_issues に書く。節の条文を上から一つずつ報告と HTML に当てはめて、見落としをなくす。
@@ -242,7 +263,7 @@ record_reviewer_id() {
   printf '%s\n' "$reviewer_id" > "${READ_LOG_DIR}/${session_id}.${prompt_id}.reviewer"
 }
 
-# 子プロセスが親のフック・MCP・スキルを読み込むと遅く高価になるうえ再帰するため、設定の読み込みを切り、ツールを Read だけにする。
+# 子プロセスが親のフック・MCP・スキルを読み込むと遅く高価になるうえ再帰するため、設定の読み込みを切り、ツールを Read と Grep だけにする。
 run_reviewer() {
   local prompt="$1" reviewer_id="$2"
   # 残るレビュアーの会話の記録先が検査のたびに増えないようにするため、毎回同じ作業ディレクトリで動かす。
@@ -258,8 +279,8 @@ run_reviewer() {
       --setting-sources "" \
       --strict-mcp-config \
       --disable-slash-commands \
-      --tools Read \
-      --add-dir "$repo_dir" \
+      --tools "Read,Grep" \
+      --add-dir "${reviewer_dirs[@]}" \
       --output-format json \
       --json-schema "$REVIEW_SCHEMA" \
       ${resume_args[@]+"${resume_args[@]}"} < /dev/null
@@ -288,7 +309,7 @@ count_lines_in_log() {
 }
 
 collect_decision_reasons() {
-  local review_json="$1" item quote number basis_file chosen_option explanation
+  local review_json="$1" item quote number basis_file chosen_option explanation resolution
   while IFS= read -r item; do
     quote=$(printf '%s' "$item" | jq -r '.basis_quote')
     is_quote_in_rules "$quote" || continue
@@ -296,8 +317,10 @@ collect_decision_reasons() {
     basis_file=$(printf '%s' "$item" | jq -r '.basis_file')
     chosen_option=$(printf '%s' "$item" | jq -r '.chosen_option')
     explanation=$(printf '%s' "$item" | jq -r '.explanation')
-    printf '判断事項 %s は、ルールで解決できる。ユーザーに聞かず案%sで解決して報告事項に書く。根拠 (%s): %s\n%s\n\n' \
-      "$number" "$chosen_option" "$basis_file" "$quote" "$explanation"
+    resolution="案${chosen_option}で"
+    [ -n "$chosen_option" ] || resolution=" Claude が案を選んで"
+    printf '判断事項 %s は、ルールで解決できる。ユーザーに聞かず%s解決して報告事項に書く。根拠 (%s): %s\n%s\n\n' \
+      "$number" "$resolution" "$basis_file" "$quote" "$explanation"
   done < <(printf '%s' "$review_json" | jq -c --arg verdict "$VERDICT_RESOLVABLE" '.items[] | select(.verdict == $verdict)')
 }
 
@@ -329,6 +352,8 @@ ${unread_files}
 "
     fi
   fi
+
+  add_project_rules_dirs "$session_id" || return 2
 
   local reviewer_id reviewer_prompt
   reviewer_id=$(read_reviewer_id "$session_id" "$prompt_id")
