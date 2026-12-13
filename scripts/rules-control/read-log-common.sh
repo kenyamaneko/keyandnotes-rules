@@ -13,6 +13,15 @@ read_current_prompt_id() {
   grep -F -- "$HUMAN_ENTRY_MARKER" "$transcript_file" | tail -n 1 | jq -r '.uuid'
 }
 
+# 現在のユーザー入力より後に呼んだツールを、一つにつき一行の JSON (name と command) で返す。
+read_current_turn_tool_uses() {
+  local session_id="$1" transcript_file start_line
+  transcript_file=$(ls "${CLAUDE_PROJECTS_DIR}"/*/"${session_id}.jsonl" 2>/dev/null | head -n 1)
+  start_line=$(grep -nF -- "$HUMAN_ENTRY_MARKER" "$transcript_file" | tail -n 1 | cut -d: -f1)
+  tail -n +"$start_line" "$transcript_file" \
+    | jq -c 'select(.type == "assistant") | .message.content[]? | select(.type == "tool_use") | {name, command: (.input.command // "")}'
+}
+
 # 現在のユーザー入力の本文を返す。人が送った最後の発言の本文を、記録のファイルから読む。
 read_current_prompt_text() {
   local session_id="$1" transcript_file
