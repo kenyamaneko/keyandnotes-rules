@@ -36,6 +36,7 @@ readonly MIN_DIFF_BUDGET_BYTES=20000
 readonly AUDITOR_WORK_DIR="${HOME}/.claude/kn-commit-audit-sessions"
 readonly AUDITOR_STATE_FILE_NAME="kn-commit-audit-state.json"
 readonly DEFAULT_MAX_PARALLEL_AUDITS=10
+readonly AUDIT_LOCK_FILE_NAME="kn-commit-audit-run.lock"
 
 # コミットしない内容を根拠に違反を見逃すのを防ぐため、監査の Claude がファイルを読める範囲は、作業ディレクトリとステージした内容を展開した場所に限る。
 readonly AUDITOR_SETTINGS='{"disableAllHooks": true, "permissions": {"blockReadsOutsideWorkingDirectories": true}}'
@@ -596,6 +597,15 @@ if ! kn_is_audit_target "$repos_config" "$repo_name"; then
   reject_staging_with_commit
   exit 0
 fi
+git_dir=$(git rev-parse --path-format=absolute --git-dir) || fail_closed 'commit 先の git ディレクトリを求められない。'
+# 同じワークツリーの監査が重なると審査の記録を互いに上書きするため、監査の最初から最後まで 1 つだけにする。監査の Claude も 7 を引き継ぐため、監査の Claude が残っている間もロックは外れない。
+exec 7> "${git_dir}/${AUDIT_LOCK_FILE_NAME}" || fail_closed '監査のロックのファイルを開けない。'
+kn_lock_fd 7 try
+case $? in
+  0) ;;
+  1) reject_command 'このワークツリーでは別のコミット前の監査が実行中のため、コミットを止めた。実行中の監査が終わってから、もう一度コミットしてください。' ;;
+  *) fail_closed '監査のロックを取れない。' ;;
+esac
 count_commit_attempt
 reject_staging_with_commit
 mkdir -p "$AUDIT_LOG_DIR" || fail_closed "監査ログの置き場 (${AUDIT_LOG_DIR}) を作れない。"
@@ -687,7 +697,7 @@ if [ "$diff_budget" -lt "$MIN_DIFF_BUDGET_BYTES" ]; then
 fi
 
 mkdir -p "$AUDITOR_WORK_DIR" || fail_closed "auditor の作業ディレクトリ (${AUDITOR_WORK_DIR}) を作れない。"
-state_file="$(git rev-parse --path-format=absolute --git-dir)/${AUDITOR_STATE_FILE_NAME}" || fail_closed 'commit 先の git ディレクトリを求められない。'
+state_file="${git_dir}/${AUDITOR_STATE_FILE_NAME}"
 export_staged_files || fail_closed "ステージした内容を展開できない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null)"
 
 auditors='[]'
