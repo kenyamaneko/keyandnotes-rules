@@ -221,6 +221,7 @@ B修正すればよくなるけど、ーーを書き換える手間が発生
 - ${VERDICT_RESOLVABLE}: 根拠の条文が読んだファイルにあり、その条文が選ぶ案を決めている。または、項目が聞いていることが、${principles_file} の「## [base] ユーザーとClaudeの責務分担」の節が Claude が決めると定める実装方法に当たる。
 - 聞いてよい: 上のどちらにも当たらないか、項目が聞いていることについて、ユーザーの確認・判断・許可・承認を求める条文がある。
 項目が実装方法に当たると判定する前に、${ask_clause_dirs} の下の *.md を Grep で「ユーザー|承認|許可|人が」と検索し、項目が聞いていることに当たる条文がないかを確かめる。当たる条文があるときは、実装方法に当たっても verdict を「聞いてよい」にする。
+項目が製品要件か業務要件 (${principles_file} の「## [base] ユーザーとClaudeの責務分担」の節が定める区分) を聞いているときは、verdict を「聞いてよい」にする。
 verdict が「${VERDICT_RESOLVABLE}」のときは、basis_file に根拠のファイルの絶対パス、basis_quote に根拠の条文を一行分そのまま (要約や複数行の連結をせず) 引用し、chosen_option に選ぶ案の記号を書く。条文が案を選ばず、項目が実装方法に当たるときは、basis_quote に Claude が決めると定める条文を引用し、chosen_option を空文字にする。
 verdict が「聞いてよい」のときは、basis_file・basis_quote・chosen_option を空文字にする。
 
