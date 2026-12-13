@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、ルール違反か、放置のリスクが高い指摘があればコミットを止める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。コミットが作られないまま試した回数が上限に達したら、ユーザーが解除するまでコミットを止める。
+# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、ルール違反か、放置のリスクが高い指摘があればコミットを止める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。監査の Claude が 1 つ終わるごとに結果を記録し、打ち切られたあとの再審査は、審査していないファイルも審査させる。コミットが作られないまま試した回数が上限に達したら、ユーザーが解除するまでコミットを止める。
 
 set -uo pipefail
 
@@ -324,6 +324,8 @@ flush_group() {
   group_files_json=$(printf '%s\n' "${group_files[@]}" | jq -R . | jq -sc .)
   auditors=$(printf '%s' "$auditors" | jq -c --argjson result "$auditor_result" --argjson files "$group_files_json" --argjson diff_bytes "$group_bytes" \
     '. + [$result + {files: $files, diff_bytes: $diff_bytes}]')
+  # 制限時間で打ち切られても、次の試行で終わった分を審査し直さないようにするため、監査の Claude が 1 つ終わるごとに記録する。
+  save_auditor_state
   group_files=()
   group_bytes=0
 }
@@ -353,6 +355,7 @@ audit_unassigned_files() {
 # 前回の審査のあとの変更を、前に審査した監査の Claude に審査させる。
 re_audit_changes() {
   local previous_tree="$1" changed_names changed_names_json delta delta_bytes indexes index auditor total_bytes assigned_files changed_lines
+  local base_tree previously_staged_names previously_staged_names_json
   local restart_hint="最初から審査し直すときは、${state_file} を削除してください。"
   # 名前を変える前のファイルを担当する監査の Claude も選ぶため、名前の変更を削除と追加に分けて一覧にする。
   changed_names=$(git diff --name-only -z --no-renames "$previous_tree" "$staged_tree" -- . "${EXCLUDED_PATHSPECS[@]}" 2>"$err_file" | tr '\0' '\n') \
@@ -363,10 +366,16 @@ re_audit_changes() {
   delta_bytes=$(printf '%s' "$delta" | wc -c | tr -d ' ')
 
   changed_names_json=$(printf '%s\n' "$changed_names" | jq -R . | jq -sc .)
+  # コミットが 1 つも無いリポジトリも再審査できるようにするため、HEAD が無いときは空のツリーと比べる。
+  base_tree="${head_commit:-$(git hash-object -t tree /dev/null)}"
+  previously_staged_names=$(git diff --name-only -z --no-renames "$base_tree" "$previous_tree" -- . "${EXCLUDED_PATHSPECS[@]}" 2>"$err_file" | tr '\0' '\n') \
+    || fail_closed "前回ステージしていたファイルを取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null) ${restart_hint}"
+  previously_staged_names_json=$(printf '%s\n' "$previously_staged_names" | jq -R . | jq -sc .)
   # 同じコミットに向けた審査を同じ会話で続けるため、再試行で加えたファイルは、変更が監査予算に収まる前の監査の Claude の担当に加える。
+  # 打ち切られてまだ審査していないファイルは、全体を審査させるため、前の監査の Claude の担当に加えない。
   auditors=$(printf '%s' "$auditors" | jq -c --argjson staged "$staged_names_json" --argjson changed "$changed_names_json" \
-    --argjson delta_bytes "$delta_bytes" --argjson budget "$diff_budget" '
-    ($staged - [.[].files[]] | map(select(IN($changed[])))) as $added
+    --argjson previously_staged "$previously_staged_names_json" --argjson delta_bytes "$delta_bytes" --argjson budget "$diff_budget" '
+    ($staged - [.[].files[]] - $previously_staged | map(select(IN($changed[])))) as $added
     | ([to_entries[] | select(.value.diff_bytes + $delta_bytes <= $budget)] | min_by(.value.diff_bytes) | .key) as $index
     | if $index == null then . else .[$index].files += $added end') \
     || fail_closed "再試行で加えたファイルを auditor の担当に加えられない。${restart_hint}"
@@ -396,8 +405,11 @@ export_staged_files() {
 }
 
 save_auditor_state() {
-  jq -n --arg head "$head_commit" --arg tree "$staged_tree" --argjson auditors "$auditors" \
-    '{head: $head, tree: $tree, auditors: $auditors}' > "$state_file" \
+  # 書いている途中で打ち切られても壊れた記録が残らないようにするため、別のファイルに書いてから置き換える。
+  local writing_file="${state_file}.writing"
+  { jq -n --arg head "$head_commit" --arg tree "$staged_tree" --argjson auditors "$auditors" \
+      '{head: $head, tree: $tree, auditors: $auditors}' > "$writing_file" \
+    && mv "$writing_file" "$state_file"; } \
     || fail_closed "審査の記録 (${state_file}) を書けない。"
 }
 
