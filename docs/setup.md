@@ -5,7 +5,7 @@
 ## 前提条件
 
 - このリポジトリをクローンしてある
-- git、make、jq、ruby、python3、Claude Code の `claude` コマンドが使える
+- git、make、jq、ruby、python3、perl、pgrep、Claude Code の `claude` コマンドが使える
 
 ## 注意書き
 
@@ -72,5 +72,12 @@
    ```
 
    - 想定結果: 監査対象の一覧に、監査するリポジトリの項目だけが並ぶ
-4. ファイルを保存する。
+4. 同時に動かす監査の数の上限を、`max_parallel_audits` の行に書く。上限は、このマシンのすべてのリポジトリのコミットを合わせた数にかかる。
+
+   ```yaml
+   max_parallel_audits: {{同時に動かす監査の数の上限 (1 以上の整数)}}
+   ```
+
+   - 想定結果: `repos:` より前に、`max_parallel_audits` の行が 1 行だけある
+5. ファイルを保存する。
    - 想定結果: エラーが表示されずに保存が終わる
