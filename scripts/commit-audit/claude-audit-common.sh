@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # コミット前の監査のフック・上限を解除するフック・試行の回数の記録の操作を拒否するフック・git のフック・報告の検査・フックを登録する setup-hooks.sh から読み込まれる。
-# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・principles.md の @import 一覧の導出・ステージ内容の読み取り・監査を通した記録とコミットの試行の回数の読み書き・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
+# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・監査に注入する共通ルールの一覧の導出・ステージ内容の読み取り・監査を通した記録とコミットの試行の回数の読み書き・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
 
 KN_SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly KN_SHARED_REPO_DIR
@@ -226,35 +226,20 @@ kn_clear_all_commit_attempts() {
   rm -f "${KN_COMMIT_ATTEMPT_DIR:?}"/*
 }
 
-# principles.md が @import する参照先を1行1件で返す。
-kn_discover_base_refs() {
-  local principles_path="$1"
-  grep -oE '@[A-Za-z0-9_./-]+\.md' "$principles_path" | sed 's/^@//' | sort -u
-}
-
-# kn_discover_base_refs の結果を注入対象として返す。
-# principles_path または参照先ファイルが存在しない場合は fail-closed で非ゼロ終了する。
+# 監査に注入する共通ルール (principles.md を除く、rules の直下の文書とスキル) を1行1件で返す。principles.md が無いときは非ゼロで終了する。
+# 条件付きで読み込む規約は principles.md から @import しないため、ファイルの一覧から集める。
 kn_auto_inject_refs() {
-  local base_rules_dir="$1" principles_path="$2"
-  local ref path missing=0
+  local base_rules_dir="$1"
+  local path
 
-  if [ ! -f "$principles_path" ]; then
-    printf 'kn_auto_inject_refs: principles.md (%s) が見つかりません。\n' "$principles_path" >&2
+  if [ ! -f "${base_rules_dir}/principles.md" ]; then
+    printf 'kn_auto_inject_refs: principles.md が %s に見つかりません。\n' "$base_rules_dir" >&2
     return 2
   fi
 
-  while IFS= read -r ref; do
-    [ -z "$ref" ] && continue
-
-    path="${base_rules_dir}/${ref}"
-    if [ ! -f "$path" ]; then
-      printf 'kn_auto_inject_refs: principles.md が参照する %s が %s に見つかりません。\n' "$ref" "$path" >&2
-      missing=1
-      continue
-    fi
-    printf '%s\n' "$ref"
-  done < <(kn_discover_base_refs "$principles_path")
-
-  [ "$missing" -eq 1 ] && return 2
-  return 0
+  for path in "$base_rules_dir"/*.md "$base_rules_dir"/skills/*/SKILL.md; do
+    [ -f "$path" ] || continue
+    [ "$path" = "${base_rules_dir}/principles.md" ] && continue
+    printf '%s\n' "${path#"${base_rules_dir}/"}"
+  done
 }

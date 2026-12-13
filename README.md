@@ -1,6 +1,7 @@
 # keyandnotes-rules
 
-CLAUDE.md が `@import` で参照する共通開発ルール。Claude Code が実行することを前提に書く。
+Claude Code が読み込む共通開発ルール。Claude Code が実行することを前提に書く。
+CLAUDE.md が `@import` で参照するルールと、対象のファイルや作業に応じて読み込むルール・スキルがある。
 
 ## ドキュメント
 

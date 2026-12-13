@@ -489,8 +489,8 @@ while IFS= read -r doc; do
   extra_docs+=("$doc")
 done < <(jq -r '(.extra_docs // [])[]' "$config_file")
 
-auto_refs=$(kn_auto_inject_refs "$BASE_RULES" "${BASE_RULES}/principles.md") \
-  || fail_closed 'principles.md が参照する base ルールの自動導出に失敗。'
+auto_refs=$(kn_auto_inject_refs "$BASE_RULES") \
+  || fail_closed '監査に注入する base ルールの一覧を作れない。'
 auto_refs_json=$(printf '%s\n' "$auto_refs" | jq -R . | jq -sc 'map(select(length > 0))')
 staged_names_json=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" . "${EXCLUDED_PATHSPECS[@]}" 2>/dev/null | jq -R . | jq -sc 'map(select(length > 0))')
 
