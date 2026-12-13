@@ -312,10 +312,7 @@ run_auditor() {
   auditor_pid=$!
   # フックが trap を動かせずに強制終了されたときも監査の Claude を残さないため、フックのプロセスがあるかを確かめながら待つ。
   while kill -0 "$auditor_pid" 2>/dev/null; do
-    if ! kill -0 "$$" 2>/dev/null; then
-      kn_stop_process_trees "$auditor_pid"
-      return 1
-    fi
+    kill -0 "$$" 2>/dev/null || kn_stop_own_process_group
     sleep "$AUDITOR_POLL_SECONDS"
   done
   wait "$auditor_pid"
@@ -398,13 +395,19 @@ run_audit_jobs() {
   for (( index = 0; index < job_count; index++ )); do
     job_dir="${export_dir}/job-${index}"
     mkdir "$job_dir" || fail_closed '監査の作業ディレクトリを作れない。'
-    run_audit_job "監査 $(( index + 1 ))/${job_count}" "${job_prompts[index]}" "${job_resume_ids[index]}" "${job_entries[index]}" "$job_dir" > "${job_dir}/error" 2>&1 &
+    # 監査の子孫のプロセスをまとめて終了できるようにするため、監査ごとに別のプロセスグループで動かす。プロセスグループの ID は、監査を動かすプロセスの ID になる。
+    set -m
+    run_audit_job "監査 $(( index + 1 ))/${job_count}" "${job_prompts[index]}" "${job_resume_ids[index]}" "${job_entries[index]}" "$job_dir" < /dev/null > "${job_dir}/error" 2>&1 &
     job_pids+=("$!")
+    set +m
   done
   for (( index = 0; index < job_count; index++ )); do
-    wait "${job_pids[index]}" && continue
-    failed_count=$(( failed_count + 1 ))
-    [ -n "$first_error" ] || first_error=$(head -n "$ERROR_OUTPUT_MAX_LINES" "${export_dir}/job-${index}/error" 2>/dev/null)
+    if ! wait "${job_pids[index]}"; then
+      failed_count=$(( failed_count + 1 ))
+      [ -n "$first_error" ] || first_error=$(head -n "$ERROR_OUTPUT_MAX_LINES" "${export_dir}/job-${index}/error" 2>/dev/null)
+    fi
+    # 監査の Claude が残した子孫のプロセスが実行枠とロックを持ち続けないようにするため、終わった監査のグループを終了する。
+    kn_stop_process_groups "${job_pids[index]}"
   done
   job_pids=()
   [ "$failed_count" -eq 0 ] \
@@ -560,7 +563,7 @@ audit_outcome=""
 
 # 監査の終わり方によらず、監査のプロセスを終了し、コミット全体の所要時間を記録して、一時ファイルを消す。
 finish_audit() {
-  [ "${#job_pids[@]}" -gt 0 ] && kn_stop_process_trees "${job_pids[@]}"
+  [ "${#job_pids[@]}" -gt 0 ] && kn_stop_process_groups "${job_pids[@]}"
   if [ -n "$audit_outcome" ]; then
     log_audit_line "コミット全体: ${SECONDS} 秒 / ${audit_outcome}" \
       || printf '⚠️  pre-commit-claude-audit: 監査ログ (%s) を書けない。\n' "$AUDIT_LOG_FILE" >&2

@@ -5,7 +5,7 @@
 ## 前提条件
 
 - このリポジトリをクローンしてある
-- git、make、jq、ruby、python3、perl、pgrep、Claude Code の `claude` コマンドが使える
+- git、make、jq、ruby、python3、perl、Claude Code の `claude` コマンドが使える
 
 ## 注意書き
 

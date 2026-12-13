@@ -34,28 +34,26 @@ kn_acquire_audit_slot() {
   return 1
 }
 
-# 指定したプロセスと、その子孫のプロセス ID を 1 行に 1 つ返す。
-kn_list_process_tree() {
-  local child
-  printf '%s\n' "$1"
-  for child in $(pgrep -P "$1"); do
-    kn_list_process_tree "$child"
+# 指定したプロセスグループのプロセスをすべて終了する。引数は、プロセスグループの ID。
+kn_stop_process_groups() {
+  local group_id
+  local running_groups=()
+  for group_id in "$@"; do
+    # プロセスが残っていないグループへの送信は失敗するため、送信できたグループだけを強制終了の対象にする。
+    kill -TERM -- "-$group_id" 2>/dev/null && running_groups+=("-$group_id")
   done
+  [ "${#running_groups[@]}" -eq 0 ] && return 0
+  sleep "$KN_PROCESS_STOP_GRACE_SECONDS"
+  # 猶予の間に終了したグループへの送信は失敗するため、失敗は無視する。
+  kill -KILL -- "${running_groups[@]}" 2>/dev/null
+  return 0
 }
 
-# 指定したプロセスと、その子孫を終了する。
-kn_stop_process_trees() {
-  local root pid
-  local pids=()
-  for root in "$@"; do
-    while IFS= read -r pid; do
-      pids+=("$pid")
-    done < <(kn_list_process_tree "$root")
-  done
-  [ "${#pids[@]}" -eq 0 ] && return 0
-  # 終了済みのプロセスへの送信は失敗するため、失敗は無視する。
-  kill -TERM "${pids[@]}" 2>/dev/null
+# 呼んだプロセスが属するプロセスグループを、呼んだプロセスも含めて終了する。
+kn_stop_own_process_group() {
+  # 呼んだプロセスが TERM で先に終了すると強制終了まで進めないため、TERM を無視する。
+  trap '' TERM
+  kill -TERM 0
   sleep "$KN_PROCESS_STOP_GRACE_SECONDS"
-  kill -KILL "${pids[@]}" 2>/dev/null
-  return 0
+  kill -KILL 0
 }
