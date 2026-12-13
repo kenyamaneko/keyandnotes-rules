@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、ルール違反か、放置のリスクが高い指摘があればコミットを止める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。新しい監査の Claude が 1 つ終わるごとに結果を記録し、打ち切られたあとの再審査は、審査していないファイルも審査させる。コミットが作られないまま試した回数が上限に達したら、ユーザーが解除するまでコミットを止める。
+# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、ルール違反があればコミットを止める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。新しい監査の Claude が 1 つ終わるごとに結果を記録し、打ち切られたあとの再審査は、審査していないファイルも審査させる。コミットが作られないまま試した回数が上限に達したら、ユーザーが解除するまでコミットを止める。
 
 set -uo pipefail
 
@@ -22,8 +22,9 @@ readonly LANG_RULES_JSON='[
   {"rule": "lang/kotlin.md", "files": "\\.kts?$"}
 ]'
 
-# 頻繁に走るため、速度と推論のバランスで sonnet を使う。
+# 頻繁に走るため、速度と推論のバランスを取り、sonnet を中程度の推論の強さで使う。
 readonly AUDITOR_MODEL="claude-sonnet-5"
+readonly AUDITOR_EFFORT="medium"
 
 # auditor の context に収めるため、headless claude の基盤プロンプト分を差し引いた値にする。
 readonly MAX_PROMPT_BYTES=350000
@@ -61,7 +62,7 @@ AUDIT_LOG_ENTRY_BOTTOM_BAR="$(repeat_char '=' "$AUDIT_LOG_BAR_WIDTH")"
 AUDIT_LOG_DETAIL_INDENT="$(repeat_char ' ' "$AUDIT_LOG_DETAIL_INDENT_WIDTH")"
 readonly AUDIT_LOG_ENTRY_TOP_BAR AUDIT_LOG_ENTRY_BOTTOM_BAR AUDIT_LOG_DETAIL_INDENT
 readonly FINDING_JQ_DEFINITIONS='def is_autofix: .clarity == "obvious";
-def clarity_label: if .clarity == "obvious" then "🔴明白なルール違反" elif .clarity == "interpretive" then "🟡解釈次第" else "🟢違反なし" end;
+def clarity_label: if .clarity == "obvious" then "🔴明白なルール違反" else "🟡解釈次第" end;
 def neglect_risk_label: if .neglect_risk == "low" then "🟢低い" else "🔴高い" end;
 def sort_by_neglect_risk: sort_by(if .neglect_risk == "low" then 1 else 0 end);
 def kind_label: if is_autofix then "自律修正" else "要確認" end;'
@@ -107,7 +108,7 @@ readonly AUDIT_SCHEMA='{
           "rule": {"type": "string"},
           "evidence": {"type": "string"},
           "why": {"type": "string"},
-          "clarity": {"type": "string", "enum": ["obvious", "interpretive", "no_violation"]},
+          "clarity": {"type": "string", "enum": ["obvious", "interpretive"]},
           "neglect_risk": {"type": "string", "enum": ["low", "high"]}
         }
       }
@@ -215,26 +216,25 @@ build_prompt() {
 overlay は対応する base のルールを上書きする階層です。base と overlay が衝突する場合は overlay を優先して判定してください。
 
 レビュー方針:
-- 列挙するのは、ルール違反 (解釈次第のものを含む) と、どのルールにも違反しないが、コミットすると動きや運用に支障が出るものだけにする。後者は、支障が出る箇所と起きることを具体的に示せるものに限る。主観的な改善提案・スタイル好みは含めない
+- 列挙するのは、適用ルールに根拠のあるルール違反 (解釈次第のものを含む) だけにする。改善提案と、ルールに根拠のないコードレビューの指摘は含めない
+- principles.md の「advisor の活用」は、作業する Claude に適用し、審査するあなたには適用しない
 - ルール違反は、principles.md の「ルール違反への対応」が現在の作業の違反と定めるものだけを列挙する
 - 各指摘は file / line / rule / evidence / why / clarity / neglect_risk を埋める。line は指摘する箇所の行番号 (diff の追加行。現在の作業に関係する既存の違反は、違反がある行) を必ず入れる
 - 指摘が 0 件なら "findings": [] を返す
 - rules/ 配下と CLAUDE.md の変更は、ユーザーが指示して Claude が書き換えた変更を含み、diff から許可の有無を判定できない。ユーザーが監査を通せば許可したとみなせるため、禁止事項の「Claude が書き換えない」には、clarity を "interpretive"、neglect_risk を "low" にした指摘を返し、ユーザーに判断を求める。変更の内容がルールに沿っているかは、ほかのファイルと同じく審査する
-- ステージした内容のファイルは ${staged_files_dir} の下にある。Read・Grep・Glob は、「無い」「書かれていない」という違反の記述を探すためと、現在の作業に関係する既存の違反の行番号を確かめるためだけに使う。「無い」「書かれていない」という違反は、返す前に、同じファイルの別の場所と参照先のファイルから記述を探し、見つけた記述でルールを満たすときは返さない
+- ステージした内容のファイルは ${staged_files_dir} の下にある。判定に必要なときは、変更箇所以外のファイルも Read・Grep・Glob で参照する。「無い」「書かれていない」という違反は、返す前に、同じファイルの別の場所と参照先のファイルから記述を探し、見つけた記述でルールを満たすときは返さない
 
 各指摘を 2 軸で分類してください (hook は clarity で「worker が自律修正してよいか」を判定し、neglect_risk を指摘の表示と並び順に使う):
 - clarity (違反の明白度):
   - "obvious"      = 明白なルール違反。ルール文面に照らして違反が明白で、解釈の余地がない
   - "interpretive" = 解釈次第。ルールの解釈次第で違反とみなされ、判断が分かれうる
-  - "no_violation" = 違反なし。どのルールにも違反しない (例: 条件の向きが逆で、正しい入力がエラーになる)。neglect_risk が "high" のものだけを返し、rule は「なし」にする
 - neglect_risk (放置のリスク):
   - "low"  = 指摘した内容を直さずにコミットしても、動きや運用に支障が出ない (例: docs コメントが無い, What コメントがある)
   - "high" = 指摘した内容を直さずにコミットすると、動きや運用に支障が出る (例: エラーを握りつぶしている, 必要な設定値が無くて起動に失敗する)
 - 文言の違反 (documentation.md の「整形」「語の選び方」「コード上の名前の書き方」「冗長の排除」「見出しの付け方」。テスト名を除く) は、直さなくても動きや運用に支障が出ないため、neglect_risk は常に "low" にする。clarity は、表現を直すだけで設計に影響しないため、規約の文面に当たるなら "obvious" にする。diff だけで確信が持てなくても "interpretive" に倒さない
-- 文言の違反以外で、diff だけでは確信が持てないときは、次のようにする。自律修正を明白な違反に限定し、支障が出うる違反のリスクを低く示さず、支障が出るか分からないもので確認を増やさないため
+- 文言の違反以外で、diff だけでは確信が持てないときは、次のようにする。自律修正を明白な違反に限定し、支障が出うる違反のリスクを低く示さないため
   - 違反が明白かに確信が持てなければ、clarity は "interpretive" にする
   - 違反の neglect_risk に確信が持てなければ、"high" にする
-  - どのルールにも違反しないもので、支障が出るかに確信が持てなければ、返さない
 
 # 適用ルール (target repo: ${repo_name})
 HEADER
@@ -290,9 +290,13 @@ run_auditor() {
     restart_hint=" 最初から審査し直すときは、${state_file} を削除してください。"
   fi
   # 親のフックが監査の出力を報告の雛形でないとして差し戻すのを防ぐため、フックを切る。
-  out=$(printf '%s' "$prompt" | (cd "$AUDITOR_WORK_DIR" && claude -p \
+  # メインセッションの設定で監査の Claude のモデル・推論の強さ・advisor・MCP コネクタが変わらないようにするため、設定ファイルと MCP サーバーを読み込ませない。
+  # 推論の強さは親から引き継いだ環境変数がコマンドの指定より優先されるため、環境変数で指定する。
+  out=$(printf '%s' "$prompt" | (cd "$AUDITOR_WORK_DIR" && CLAUDE_CODE_EFFORT_LEVEL="$AUDITOR_EFFORT" CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 claude -p \
     --model "$AUDITOR_MODEL" \
     --settings "$AUDITOR_SETTINGS" \
+    --setting-sources "" \
+    --strict-mcp-config \
     --tools "Read,Grep,Glob" \
     --add-dir "$staged_files_dir" \
     --output-format json \
@@ -419,7 +423,7 @@ format_findings() {
 
 # 確認ダイアログは長い理由の後半を省略するため、指摘ごとの 1 行の一覧を詳細より前に出す。
 format_finding_summary() {
-  jq -r '.[] | "- \(.file):\(.line)  \(if .clarity == "no_violation" then "違反なし: \(.why | gsub("\n"; " "))" else .rule end)"'
+  jq -r '.[] | "- \(.file):\(.line)  \(.rule)"'
 }
 
 # git の pre-commit フックがコミットを通す判定を確かめるため、ステージ内容を監査の記録に残す。
