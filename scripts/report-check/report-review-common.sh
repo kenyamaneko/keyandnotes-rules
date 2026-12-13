@@ -30,14 +30,25 @@ documentation_file="${rules_dir}/documentation.md"
 notation_table_file="${rules_dir}/notation-table.md"
 report_template_file="${templates_dir}/report.template.md"
 
-# 呼び出したリポジトリの固有のルールにもユーザーの判断を求める条文があるため、共通ルールと一緒にレビュアーに検索させる。
-caller_repo_dir="$(git rev-parse --show-toplevel 2>/dev/null)"
 reviewer_dirs=("$repo_dir")
 ask_clause_dirs="$rules_dir"
-if [ -n "$caller_repo_dir" ] && [ -d "${caller_repo_dir}/rules" ] && [ "${caller_repo_dir}/rules" != "$rules_dir" ]; then
-  reviewer_dirs+=("${caller_repo_dir}/rules")
-  ask_clause_dirs+=" と ${caller_repo_dir}/rules"
-fi
+
+# 作業中のリポジトリの固有のルールにもユーザーの判断を求める条文があるため、その置き場を、レビュアーが検索する場所に足す。
+# 検査を別のフォルダに移動して実行しても漏れないようにするため、会話を始めたフォルダと今のフォルダの両方のリポジトリを調べる。
+add_project_rules_dirs() {
+  local session_id="$1" transcript_file start_dir dir project_dir
+  transcript_file=$(find_transcript_file "$session_id")
+  start_dir=$(jq -rn 'first(inputs | select(.cwd != null) | .cwd)' "$transcript_file")
+  if [ -z "$start_dir" ]; then
+    printf '会話の記録ファイルから、会話を始めたフォルダを読めない (session_id: %s)。\n' "$session_id" >&2
+    return 1
+  fi
+  while IFS= read -r project_dir; do
+    [ -d "${project_dir}/rules" ] && [ "${project_dir}/rules" != "$rules_dir" ] || continue
+    reviewer_dirs+=("${project_dir}/rules")
+    ask_clause_dirs+=" と ${project_dir}/rules"
+  done < <(for dir in "$start_dir" "$PWD"; do git -C "$dir" rev-parse --show-toplevel 2>/dev/null; done | sort -u)
+}
 
 extract_section() {
   local heading="$1"
@@ -341,6 +352,8 @@ ${unread_files}
 "
     fi
   fi
+
+  add_project_rules_dirs "$session_id" || return 2
 
   local reviewer_id reviewer_prompt
   reviewer_id=$(read_reviewer_id "$session_id" "$prompt_id")
