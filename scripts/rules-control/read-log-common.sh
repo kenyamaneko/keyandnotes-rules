@@ -35,3 +35,11 @@ read_current_prompt_text() {
   grep -F -- "$HUMAN_ENTRY_MARKER" "$transcript_file" | tail -n 1 \
     | jq -r '.message.content | if type == "string" then . else map(.text? // "") | join("\n") end'
 }
+
+# この会話で人が送った発言の本文を、送った順にすべて返す。
+read_all_prompt_texts() {
+  local session_id="$1" transcript_file
+  transcript_file=$(find_transcript_file "$session_id")
+  grep -F -- "$HUMAN_ENTRY_MARKER" "$transcript_file" \
+    | jq -r '.message.content | if type == "string" then . else map(.text? // "") | join("\n") end'
+}

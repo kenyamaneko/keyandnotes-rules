@@ -6,13 +6,15 @@ readonly REPORT_HEADING='## 報告事項'
 readonly DECISION_HEADING='## 判断事項'
 readonly REQUEST_HEADING='## 依頼事項'
 readonly HTML_LOCATION_PATTERN='\.html|claude\.ai/(code/)?artifact/'
-readonly VERDICT_RESOLVABLE='ルールで解決できる'
+readonly VERDICT_RESOLVABLE='聞かずに解決できる'
+readonly KIND_REQUIREMENT='製品要件・業務要件'
+readonly KIND_OTHER='それ以外'
 readonly REVIEWER_MODEL='sonnet'
 readonly UNCHECKED_REPORT_INSTRUCTION='報告事項の「報告の検査」の行に、検査を通っていないと一文だけ書く。原因は書かない。そのうえで、草稿の全文をそのまま最終の応答として出す。'
 readonly MIN_QUOTE_LENGTH=10
 readonly FAILURE_OUTPUT_LENGTH=500
 readonly ISSUE_SCHEMA='{"type":"array","items":{"type":"object","properties":{"sentence":{"type":"string"},"basis_file":{"type":"string"},"basis_quote":{"type":"string"},"problem":{"type":"string"}},"required":["sentence","basis_file","basis_quote","problem"]}}'
-readonly ITEM_SCHEMA='{"type":"array","items":{"type":"object","properties":{"number":{"type":"integer"},"verdict":{"type":"string","enum":["ルールで解決できる","聞いてよい"]},"basis_file":{"type":"string"},"basis_quote":{"type":"string"},"chosen_option":{"type":"string"},"explanation":{"type":"string"}},"required":["number","verdict","basis_file","basis_quote","chosen_option","explanation"]}}'
+readonly ITEM_SCHEMA='{"type":"array","items":{"type":"object","properties":{"number":{"type":"integer"},"kind":{"type":"string","enum":["製品要件・業務要件","それ以外"]},"verdict":{"type":"string","enum":["聞かずに解決できる","聞いてよい"]},"basis_file":{"type":"string"},"basis_quote":{"type":"string"},"chosen_option":{"type":"string"},"explanation":{"type":"string"}},"required":["number","kind","verdict","basis_file","basis_quote","chosen_option","explanation"]}}'
 readonly REVIEW_SCHEMA="{\"type\":\"object\",\"properties\":{\"items\":${ITEM_SCHEMA},\"concise_issues\":${ISSUE_SCHEMA},\"document_issues\":${ISSUE_SCHEMA},\"wording_issues\":${ISSUE_SCHEMA}},\"required\":[\"items\",\"concise_issues\",\"document_issues\",\"wording_issues\"]}"
 
 # shellcheck source=../rules-control/read-log-common.sh
@@ -32,10 +34,12 @@ report_template_file="${templates_dir}/report.template.md"
 
 reviewer_dirs=("$repo_dir")
 ask_clause_dirs="$rules_dir"
+project_dirs=()
+instructions_file=""
 
-# 作業中のリポジトリの固有のルールにもユーザーの判断を求める条文があるため、その置き場を、レビュアーが検索する場所に足す。
+# 製品要件と業務要件の根拠になる仕様と BDR と、ユーザーの判断を求める固有のルールは、作業中のリポジトリにあるため、レビュアーが読む場所に足す。
 # 検査を別のフォルダに移動して実行しても漏れないようにするため、会話を始めたフォルダと今のフォルダの両方のリポジトリを調べる。
-add_project_rules_dirs() {
+add_project_dirs() {
   local session_id="$1" transcript_file start_dir dir project_dir
   transcript_file=$(find_transcript_file "$session_id")
   start_dir=$(jq -rn 'first(inputs | select(.cwd != null) | .cwd)' "$transcript_file")
@@ -44,9 +48,12 @@ add_project_rules_dirs() {
     return 1
   fi
   while IFS= read -r project_dir; do
-    [ -d "${project_dir}/rules" ] && [ "${project_dir}/rules" != "$rules_dir" ] || continue
-    reviewer_dirs+=("${project_dir}/rules")
-    ask_clause_dirs+=" と ${project_dir}/rules"
+    [ -n "$project_dir" ] || continue
+    project_dirs+=("$project_dir")
+    [ "$project_dir" = "$repo_dir" ] || reviewer_dirs+=("$project_dir")
+    if [ -d "${project_dir}/rules" ] && [ "${project_dir}/rules" != "$rules_dir" ]; then
+      ask_clause_dirs+=" と ${project_dir}/rules"
+    fi
   done < <(for dir in "$start_dir" "$PWD"; do git -C "$dir" rev-parse --show-toplevel 2>/dev/null; done | sort -u)
 }
 
@@ -217,11 +224,14 @@ build_reviewer_prompt() {
 Aこのままだとーー
 B修正すればよくなるけど、ーーを書き換える手間が発生
 みたいな二択ならユーザーに聞かずBを選択するなど
-根拠にしてよいのは、読んだファイルに書かれた条文だけである。項目ごとに verdict を次のどちらかにする。
-- ${VERDICT_RESOLVABLE}: 根拠の条文が読んだファイルにあり、その条文が選ぶ案を決めている。または、項目が聞いていることが、${principles_file} の「## [base] ユーザーとClaudeの責務分担」の節が Claude が決めると定める実装方法に当たる。
+項目ごとに、聞いていることの区分を kind に書く。区分は、${principles_file} の「## [base] ユーザーとClaudeの責務分担」の節の表で決める。
+- ${KIND_REQUIREMENT}: 製品要件か業務要件を聞いている。根拠にしてよいのは、ユーザーの指示 (${instructions_file})、作業中のリポジトリ (${project_dirs[*]:-なし}) の仕様と BDR だけである。共通ルール (${rules_dir} と ${templates_dir}) は根拠にしない。判定の前に、ユーザーの指示を Read し、仕様と BDR を Grep で探して読む。
+- ${KIND_OTHER}: 根拠にしてよいのは、読んだファイルに書かれた条文だけである。
+項目ごとに verdict を次のどちらかにする。
+- ${VERDICT_RESOLVABLE}: 区分の根拠があり、その根拠が選ぶ案を決めている。または、区分が${KIND_OTHER}で、項目が聞いていることが、${principles_file} の「## [base] ユーザーとClaudeの責務分担」の節が Claude が決めると定める実装方法に当たる。
 - 聞いてよい: 上のどちらにも当たらないか、項目が聞いていることについて、ユーザーの確認・判断・許可・承認を求める条文がある。
 項目が実装方法に当たると判定する前に、${ask_clause_dirs} の下の *.md を Grep で「ユーザー|承認|許可|人が」と検索し、項目が聞いていることに当たる条文がないかを確かめる。当たる条文があるときは、実装方法に当たっても verdict を「聞いてよい」にする。
-verdict が「${VERDICT_RESOLVABLE}」のときは、basis_file に根拠のファイルの絶対パス、basis_quote に根拠の条文を一行分そのまま (要約や複数行の連結をせず) 引用し、chosen_option に選ぶ案の記号を書く。条文が案を選ばず、項目が実装方法に当たるときは、basis_quote に Claude が決めると定める条文を引用し、chosen_option を空文字にする。
+verdict が「${VERDICT_RESOLVABLE}」のときは、basis_file に根拠のファイルの絶対パス、basis_quote に根拠の一行をそのまま (要約や複数行の連結をせず) 引用し、chosen_option に選ぶ案の記号を書く。条文が案を選ばず、項目が実装方法に当たるときは、basis_quote に Claude が決めると定める条文を引用し、chosen_option を空文字にする。
 verdict が「聞いてよい」のときは、basis_file・basis_quote・chosen_option を空文字にする。
 
 検査2: 報告全体 (判断事項以外を含む) と、報告用の HTML があればその本文に、${principles_file} の「## [base] ユーザーへの報告と質問」の節のうち、報告を簡潔に書くことに関わる条文へ違反している文があれば、concise_issues に書く。節の条文を上から一つずつ報告と HTML に当てはめて、見落としをなくす。
@@ -295,6 +305,18 @@ is_quote_in_rules() {
   [ "${#quote}" -ge "$MIN_QUOTE_LENGTH" ] && grep -rqF -- "$quote" "$rules_dir" "$templates_dir"
 }
 
+# 製品要件と業務要件は共通ルールを根拠にしないため、共通ルールの引用を除き、ユーザーの指示か作業中のリポジトリに実在する引用だけを根拠として扱う。
+is_quote_in_requirement_sources() {
+  local quote="$1" project_dir
+  [ "${#quote}" -ge "$MIN_QUOTE_LENGTH" ] || return 1
+  is_quote_in_rules "$quote" && return 1
+  grep -qF -- "$quote" "$instructions_file" && return 0
+  for project_dir in ${project_dirs[@]+"${project_dirs[@]}"}; do
+    git -C "$project_dir" grep --untracked -qF -e "$quote" && return 0
+  done
+  return 1
+}
+
 # レビュアーの作話を除くため、報告に実在する文だけを違反箇所として扱う。
 is_sentence_in_message() {
   local sentence="$1" message="$2"
@@ -311,17 +333,22 @@ count_lines_in_log() {
 }
 
 collect_decision_reasons() {
-  local review_json="$1" item quote number basis_file chosen_option explanation resolution
+  local review_json="$1" item quote kind number basis_file chosen_option explanation resolution
   while IFS= read -r item; do
     quote=$(printf '%s' "$item" | jq -r '.basis_quote')
-    is_quote_in_rules "$quote" || continue
+    kind=$(printf '%s' "$item" | jq -r '.kind')
+    if [ "$kind" = "$KIND_REQUIREMENT" ]; then
+      is_quote_in_requirement_sources "$quote" || continue
+    else
+      is_quote_in_rules "$quote" || continue
+    fi
     number=$(printf '%s' "$item" | jq -r '.number')
     basis_file=$(printf '%s' "$item" | jq -r '.basis_file')
     chosen_option=$(printf '%s' "$item" | jq -r '.chosen_option')
     explanation=$(printf '%s' "$item" | jq -r '.explanation')
     resolution="案${chosen_option}で"
     [ -n "$chosen_option" ] || resolution=" Claude が案を選んで"
-    printf '判断事項 %s は、ルールで解決できる。ユーザーに聞かず%s解決して報告事項に書く。根拠 (%s): %s\n%s\n\n' \
+    printf '判断事項 %s は、聞かずに解決できる。ユーザーに聞かず%s解決して報告事項に書く。根拠 (%s): %s\n%s\n\n' \
       "$number" "$resolution" "$basis_file" "$quote" "$explanation"
   done < <(printf '%s' "$review_json" | jq -c --arg verdict "$VERDICT_RESOLVABLE" '.items[] | select(.verdict == $verdict)')
 }
@@ -345,7 +372,12 @@ review_message() {
   local message="$1" session_id="$2" prompt_id="$3" html="${4:-}"
   local reasons="" reviewer_output reviewer_status review_json responded_reviewer_id
 
-  add_project_rules_dirs "$session_id" || return 2
+  add_project_dirs "$session_id" || return 2
+  instructions_file="${READ_LOG_DIR}/reviewer-work/${session_id}.instructions.md"
+  if ! { mkdir -p "${instructions_file%/*}" && read_all_prompt_texts "$session_id" > "$instructions_file"; }; then
+    printf '会話の記録ファイルから、ユーザーの指示を書き出せない (session_id: %s)。\n' "$session_id" >&2
+    return 2
+  fi
 
   local reviewer_id reviewer_prompt
   reviewer_id=$(read_reviewer_id "$session_id" "$prompt_id")
