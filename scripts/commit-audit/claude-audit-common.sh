@@ -356,15 +356,25 @@ readonly KN_RESUME_FAILED=2
 readonly KN_RESUME_AMBIGUOUS=3
 readonly KN_RESUME_NOT_GRANTED=4
 
-# 回数の記録が、指定した会話で上限に達したものなら、ワークツリーの場所を返して 0、ほかの記録なら 1、読めないか回数が数でなければ 2 を返す。引数は、記録のファイルの場所と、会話の ID。
-kn_read_limited_worktree() {
-  local count counted_session worktree
-  read -r count _ _ counted_session worktree < "$1" && [[ "$count" =~ ^[0-9]+$ ]] || return 2
+# 回数の記録が、指定した会話で上限に達したものなら、上限に達したときの Bash の呼び出しの ID とワークツリーの場所をタブで区切って返して 0、ほかの記録なら 1、読めないか回数が数でなければ 2 を返す。引数は、記録のファイルの場所と、会話の ID。
+kn_read_limited_record() {
+  local count counted_call_id counted_session worktree
+  read -r count _ counted_call_id counted_session worktree < "$1" && [[ "$count" =~ ^[0-9]+$ ]] || return 2
   [ "$count" -ge "$KN_MAX_COMMIT_ATTEMPTS" ] && [ "$counted_session" = "$2" ] || return 1
-  printf '%s' "$worktree"
+  printf '%s\t%s' "$counted_call_id" "$worktree"
 }
 
-# 再開の許可を発行し、許可の ID を返す。引数は、会話の ID と、許可する対象 (記録のファイルの場所とワークツリーの場所をタブで区切った行) を 1 つ以上。記録のロックを持って呼ぶ。
+# 指定した会話の、使っていない再開の許可を消す。記録のロックを持って呼ぶ。
+kn_revoke_resume_grants() {
+  local grant_path granted_session
+  for grant_path in "$KN_RESUME_GRANT_DIR"/*; do
+    [ -e "$grant_path" ] || continue
+    granted_session=$(head -n 1 "$grant_path") || return 1
+    [ "$granted_session" != "$1" ] || rm -f "$grant_path" || return 1
+  done
+}
+
+# 再開の許可を発行し、許可の ID を返す。引数は、会話の ID と、許可する対象 (記録のファイルの場所、上限に達したときの Bash の呼び出しの ID、ワークツリーの場所をタブで区切った行) を 1 つ以上。記録のロックを持って呼ぶ。
 kn_issue_resume_grant() {
   local session_id="$1" grant_path
   shift
@@ -383,12 +393,15 @@ kn_resume_limited_attempts() (
   session_id="$1" requested_record="$2"
   [ -d "$KN_COMMIT_ATTEMPT_DIR" ] || exit "$KN_RESUME_NO_TARGET"
   kn_lock_commit_attempts || exit "$KN_RESUME_FAILED"
+  # ユーザーの 1 回の入力で再開できるワークツリーを 1 つにするため、この会話の前の許可を消す。
+  kn_revoke_resume_grants "$session_id" || exit "$KN_RESUME_FAILED"
   matched_records=()
+  matched_call_ids=()
   matched_worktrees=()
   for count_path in "$KN_COMMIT_ATTEMPT_DIR"/*; do
     [ -e "$count_path" ] || continue
     [ -z "$requested_record" ] || [ "$count_path" = "$requested_record" ] || continue
-    worktree=$(kn_read_limited_worktree "$count_path" "$session_id")
+    limited=$(kn_read_limited_record "$count_path" "$session_id")
     case $? in
       0) ;;
       1) continue ;;
@@ -396,7 +409,8 @@ kn_resume_limited_attempts() (
       *) [ -n "$requested_record" ] || continue ;;
     esac
     matched_records+=("$count_path")
-    matched_worktrees+=("$worktree")
+    matched_call_ids+=("${limited%%$'\t'*}")
+    matched_worktrees+=("${limited#*$'\t'}")
   done
   case "${#matched_records[@]}" in
     0) exit "$KN_RESUME_NO_TARGET" ;;
@@ -407,7 +421,7 @@ kn_resume_limited_attempts() (
     *)
       grant_targets=()
       for index in "${!matched_records[@]}"; do
-        grant_targets+=("${matched_records[index]}"$'\t'"${matched_worktrees[index]}")
+        grant_targets+=("${matched_records[index]}"$'\t'"${matched_call_ids[index]}"$'\t'"${matched_worktrees[index]}")
       done
       grant_id=$(kn_issue_resume_grant "$session_id" "${grant_targets[@]}") || exit "$KN_RESUME_FAILED"
       printf '%s\n' "$grant_id" "${matched_worktrees[@]}"
@@ -416,35 +430,33 @@ kn_resume_limited_attempts() (
   esac
 )
 
-# 再開の許可に載っているワークツリーのコミットの試行の回数を消し、許可を使い切る。引数は、許可の ID と、1 つ以上のワークツリーの場所。
-# 許可が無いか期限を過ぎていれば KN_RESUME_NO_TARGET、指定した場所のどれかを再開できなければ KN_RESUME_NOT_GRANTED を返し、どちらも回数と許可を変えない。記録を扱えなければ KN_RESUME_FAILED を返す。
+# 再開の許可に載っているワークツリーのコミットの試行の回数を消し、許可を使い切る。引数は、許可の ID と、ワークツリーの場所。
+# 許可が無いか期限を過ぎていれば KN_RESUME_NO_TARGET、指定した場所を再開できなければ KN_RESUME_NOT_GRANTED を返し、どちらも回数と許可を変えない。記録を扱えなければ KN_RESUME_FAILED を返す。
 kn_resume_granted_attempts() (
-  grant_id="$1"
-  shift
+  grant_id="$1" requested_worktree="$2"
   [[ "$grant_id" =~ ^[[:alnum:]]+$ ]] || exit "$KN_RESUME_NO_TARGET"
   grant_path="${KN_RESUME_GRANT_DIR}/${grant_id}"
   kn_lock_commit_attempts || exit "$KN_RESUME_FAILED"
   [ -n "$(find "$grant_path" -mmin "-${KN_RESUME_GRANT_TTL_MINUTES}" 2>/dev/null)" ] || exit "$KN_RESUME_NO_TARGET"
   session_id=$(head -n 1 "$grant_path") || exit "$KN_RESUME_FAILED"
-  granted_records=()
-  for requested_worktree in "$@"; do
-    record_path=$(awk -F '\t' -v worktree="$requested_worktree" 'NR > 1 && $2 == worktree { print $1 }' "$grant_path") || exit "$KN_RESUME_FAILED"
-    [ -n "$record_path" ] && [ -e "$record_path" ] || exit "$KN_RESUME_NOT_GRANTED"
-    # 別の会話が対象のコミットを試したあとは、その会話のユーザーの入力で再開するため、会話が変わった記録は消さない。
-    kn_read_limited_worktree "$record_path" "$session_id" > /dev/null
-    case $? in
-      0) granted_records+=("$record_path") ;;
-      1) exit "$KN_RESUME_NOT_GRANTED" ;;
-      *) exit "$KN_RESUME_FAILED" ;;
-    esac
-  done
-  rm -f "${granted_records[@]}" "$grant_path" || exit "$KN_RESUME_FAILED"
+  target=$(awk -F '\t' -v worktree="$requested_worktree" 'NR > 1 && $3 == worktree { print $1 "\t" $2 }' "$grant_path") || exit "$KN_RESUME_FAILED"
+  record_path="${target%%$'\t'*}" granted_call_id="${target#*$'\t'}"
+  [ -n "$target" ] && [ -e "$record_path" ] || exit "$KN_RESUME_NOT_GRANTED"
+  # 別の会話が対象のコミットを試したあとは、その会話のユーザーの入力で再開するため、会話が変わった記録は消さない。
+  limited=$(kn_read_limited_record "$record_path" "$session_id")
+  case $? in
+    0) ;;
+    1) exit "$KN_RESUME_NOT_GRANTED" ;;
+    *) exit "$KN_RESUME_FAILED" ;;
+  esac
+  # ユーザーが同意していない停止を再開しないため、許可を出したあとに上限に達し直した記録は消さない。
+  [ "${limited%%$'\t'*}" = "$granted_call_id" ] || exit "$KN_RESUME_NOT_GRANTED"
+  rm -f "$record_path" "$grant_path" || exit "$KN_RESUME_FAILED"
 )
 
-# 監査を再開したことを伝える文を返す。引数は、再開したワークツリーの場所を 1 つ以上。
+# 監査を再開したことを伝える文を返す。引数は、再開したワークツリーの場所。
 kn_print_resume_result() {
-  printf 'コミット前の監査を再開した。次のワークツリーのコミットの試行の回数を 0 に戻した。指摘の承認と監査の省略はしていない。\n'
-  printf '%s\n' "$@"
+  printf 'コミット前の監査を再開した。次のワークツリーのコミットの試行の回数を 0 に戻した。指摘の承認と監査の省略はしていない。\n%s\n' "$1"
 }
 
 # 上限に達したことをユーザーに直接通知する文を返す。引数は、対象リポジトリと、監査の再開のほかにコミットできる方法の案内 (無ければ空)。コミット先のリポジトリの中で呼ぶ。

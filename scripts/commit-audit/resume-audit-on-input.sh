@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ユーザーが再開の言葉を入力したら、この会話で上限に達したワークツリーが 1 つに決まるときに、そのコミットの試行の回数を消して、コミットを再開できるようにする。
-# 同じ会話で複数のワークツリーが上限に達したときは、候補と 1 回だけ使える再開の許可を AI に渡し、AI が resume-audit.sh で対象を指定して再開する。再開の言葉に続けてワークツリーの場所を指定すると、その 1 つを再開する。
+# 同じ会話で複数のワークツリーが上限に達したときは、候補と、1 つだけ再開できる許可を AI に渡し、AI が resume-audit.sh で対象を指定して再開する。再開の言葉に続けてワークツリーの場所を指定すると、その 1 つを再開する。
 # ユーザーの入力なしに AI が再開できないようにするため、ユーザーの入力で動く UserPromptSubmit から呼ぶ。stdin の JSON を受け取り、標準出力に書いた文は AI に渡る。
 
 set -uo pipefail
@@ -21,7 +21,7 @@ print_resume_choices() {
   local grant_id="$1" worktrees="$2"
   printf 'コミット前の監査は、まだ再開していない。この会話で複数のワークツリーが上限に達している。\n%s\n' "$worktrees"
   printf '再開する対象は、共通ルールの principles.md の「ルール違反への対応」に従って決める。\n'
-  printf "再開のコマンド (%d 分以内に 1 回だけ使える。対象が複数なら場所を並べる): bash '%s' %s '<ワークツリーの場所>'\n" "$KN_RESUME_GRANT_TTL_MINUTES" "$RESUME_SCRIPT" "$grant_id"
+  printf "再開のコマンド (%d 分以内に 1 回だけ使え、1 つのワークツリーを再開する): bash '%s' %s '<ワークツリーの場所>'\n" "$KN_RESUME_GRANT_TTL_MINUTES" "$RESUME_SCRIPT" "$grant_id"
 }
 
 # shellcheck source=/dev/null

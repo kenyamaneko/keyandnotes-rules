@@ -153,17 +153,25 @@ is_at_attempt_limit() {
   [ "$commit_attempts" -ge "$KN_MAX_COMMIT_ATTEMPTS" ]
 }
 
-# 上限に達した試行では、再コミットを促さず、相談の指示に差し替える。引数は、上限に達していないときの指示。
+# 上限で止まっているなら 0 を返す。承認した指摘だけが残るステージ内容は、再コミットが通るため、止まっていない。
+is_stopped_at_limit() {
+  is_at_attempt_limit && ! is_unchanged_and_fully_approved
+}
+
+# 上限で止まっているときは、再コミットを促さず、相談の指示に差し替える。引数は、止まっていないときの指示。
 describe_next_action() {
-  if is_at_attempt_limit; then
+  if is_stopped_at_limit; then
     printf '%s' "$KN_LIMIT_REACHED_INSTRUCTION"
   else
     printf '%s%s' "$1" "$KN_COMMIT_HANDOFF_BAN"
   fi
 }
 
-# コミットを拒否して終了する。引数は、拒否の理由。
+# コミットを拒否して終了する。上限で止まっているときは、ユーザーへの通知を加えて拒否する。引数は、拒否の理由。
 block_commit() {
+  if is_stopped_at_limit; then
+    kn_deny_at_attempt_limit "$1" "$repo_name"
+  fi
   printf '%s\n' "$1" >&2
   exit 2
 }
@@ -203,10 +211,9 @@ check_attempt_limit() {
   record=$(kn_read_commit_attempts) \
     || fail_closed "コミットの試行の回数の記録が読めない。ユーザーが AI ツールの入力欄に「${KN_AUDIT_RESUME_PHRASE} ${PWD}」と入力すると、記録を消せる。"
   read -r commit_attempts _ counted_call_id <<< "$record"
-  if is_at_attempt_limit && [ "$counted_call_id" != "$tool_use_id" ] && ! is_unchanged_and_fully_approved; then
+  if is_stopped_at_limit && [ "$counted_call_id" != "$tool_use_id" ]; then
     kn_bind_limited_attempts_to_session "$session_id" || fail_closed "コミットの試行の回数の記録 (${KN_COMMIT_ATTEMPT_DIR}) を書けない。"
-    audit_outcome="監査の指摘以外の理由で拒否"
-    kn_deny_at_attempt_limit "❌ pre-commit-claude-audit: コミットを止めた。 ${KN_LIMIT_REACHED_INSTRUCTION}" "$repo_name"
+    reject_command 'コミットを止めた。'
   fi
 }
 

@@ -15,11 +15,26 @@ readonly SHARED_REPO_DIR
 readonly COMMON_LIB="${SHARED_REPO_DIR}/scripts/commit-audit/claude-audit-common.sh"
 
 repo_name=""
+commit_attempts=0
+
+# 今の Bash の呼び出しがコミットの試行を上限に到達させたなら 0 を返す。再試行で通知を繰り返さないための判定。コミット先のリポジトリの中で呼ぶ。
+is_limit_reaching_call() {
+  local record counted_call_id
+  [ "${commit_attempts:-0}" -gt 0 ] && [ "$commit_attempts" -ge "$KN_MAX_COMMIT_ATTEMPTS" ] || return 1
+  # 記録が読めないときは、上限到達を伝え漏らさないため、通知する側にする。
+  record=$(kn_read_commit_attempts) || { kn_log_audit_failure "$repo_name" '機械の監査: コミットの試行の回数の記録を読めない。'; return 0; }
+  read -r _ _ counted_call_id <<< "$record"
+  [ "$counted_call_id" = "$tool_use_id" ]
+}
 
 fail_closed() {
   # 共有ロジックを読み込めないときもこの関数で止めるため、ログの関数と指示が未定義でも出力できるようにする。
   if declare -F kn_log_audit_failure >/dev/null; then
     kn_log_audit_failure "$repo_name" "機械の監査: $1"
+  fi
+  # 回数を数えたあとの障害は上限の通知まで進まないため、ここでも通知する。
+  if is_limit_reaching_call; then
+    kn_deny_at_attempt_limit "⚠️  pre-commit-machine-audit: $1 ${KN_LIMIT_REACHED_INSTRUCTION}" "$repo_name"
   fi
   printf '⚠️  pre-commit-machine-audit: %s 監査不能のため fail-safe で commit ブロック。%s%s\n' "$1" "${KN_AUDIT_FAILURE_INSTRUCTION-}" "${KN_COMMIT_HANDOFF_BAN-}" >&2
   exit 2
@@ -189,10 +204,7 @@ if [ "$hard_n" -gt 0 ]; then
       printf '%s\n' "$KN_COMMIT_HANDOFF_BAN"
     fi
   )
-  record=$(kn_read_commit_attempts) || fail_closed "コミットの試行の回数の記録 (${KN_COMMIT_ATTEMPT_DIR}) を読めない。"
-  read -r _ _ counted_call_id <<< "$record"
-  # 再試行で通知を繰り返さないため、上限に達した呼び出しだけで通知する。
-  if [ "$commit_attempts" -ge "$KN_MAX_COMMIT_ATTEMPTS" ] && [ "$counted_call_id" = "$tool_use_id" ]; then
+  if is_limit_reaching_call; then
     kn_deny_at_attempt_limit "$report" "$repo_name"
   fi
   printf '\n%s\n' "$report" >&2
