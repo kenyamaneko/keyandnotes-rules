@@ -317,7 +317,7 @@ def plan_auditors(rules, overlays, auditor_map, names, repo_name):
         texts = [_render_part(rules, part, "監査担当") for part in assigned]
         texts += [_render_part(rules, part, "監査参考") for part in reference]
         texts += [
-            f"\n\n## [固有 / {repo_name}] rules/{path} (共通ルールと衝突する場合はこちらを優先)\n{overlays[path]}"
+            f"\n\n## [固有 / {repo_name}] {path} (共通ルールと衝突する場合はこちらを優先)\n{overlays[path]}"
             for path in overlay_paths
         ]
         plan.append(
