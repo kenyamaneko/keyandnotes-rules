@@ -46,7 +46,6 @@ paths:
 
 - 値を返す分岐には `when` 式を使い、sealed class / enum を対象に `else` を書かず全ケースを列挙する。値の追加時の分岐漏れをコンパイルエラーで検知できる
 - 副作用を伴う分岐には `when` 文を使う。sealed class / enum など値の分類に対する `when` 文は、網羅していない値を `else` で throw する。空の `else` で無言に通過させない
-- 列挙型や `sealed class` で表せない値 (例: 外部から受け取った配送業者コードの文字列) が想定外なら、`adapter` と `presentation` で例外を投げる
 
 ## [lang/kotlin] 型と不変性
 

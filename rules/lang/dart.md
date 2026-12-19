@@ -31,7 +31,6 @@ paths:
 ## [lang/dart] 分岐
 
 - 種別の分岐は列挙か `sealed class` で表し、`switch` で網羅する。`default` や `_` で想定外の値を無言に通さない
-- 列挙型や `sealed class` で表せない値 (例: 外部から受け取った配送業者コードの文字列) が想定外なら、`adapter` と `presentation` で例外を投げる
 
 ## [lang/dart] 型と不変性
 

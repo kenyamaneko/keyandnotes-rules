@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # コミット前の監査のフック・上限を解除するフック・指摘を承認するフック・監査の記録の操作を拒否するフック・git のフック・報告の検査・フックを登録する setup-hooks.sh から読み込まれる。
-# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録・指摘の承認・コミットの試行の回数の読み書き・ユーザーの入力の取り出し・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
+# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録・指摘の承認・コミットの試行の回数の読み書き・ユーザーの入力の取り出し・ファイルのロック・監査ログへの追記・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
 
 KN_SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly KN_SHARED_REPO_DIR
@@ -8,8 +8,14 @@ readonly REPOS_CONFIG_FILE="${KN_SHARED_REPO_DIR}/scripts/commit-audit/config/au
 
 readonly KN_MAX_COMMIT_ATTEMPTS=3
 readonly KN_LIMIT_RELEASE_PHRASE='コミット前監査の上限を解除'
-# 利用者の解除で全リポジトリの回数をまとめて消せるようにするため、回数はリポジトリの外の一か所に置く。
+# 利用者の解除で全リポジトリの上限に達した回数をまとめて消せるようにするため、回数はリポジトリの外の一か所に置く。
 readonly KN_COMMIT_ATTEMPT_DIR="${HOME}/.claude/kn-commit-audit-attempts"
+# 上限の解除が回数の記録を消すときもロックのファイルが残るようにするため、記録の置き場の外に置く。
+readonly KN_COMMIT_ATTEMPT_LOCK_FILE="${KN_COMMIT_ATTEMPT_DIR}.lock"
+
+readonly KN_AUDIT_LOG_DIR="${HOME}/.claude/audit-logs"
+KN_AUDIT_LOG_FILE="${KN_AUDIT_LOG_DIR}/pre-commit-claude-audit-$(date '+%Y-%m-%d').log"
+readonly KN_AUDIT_LOG_FILE
 
 readonly KN_APPROVAL_PHRASE='コミット前監査の指摘を承認'
 # 承認は AI が書けないよう、ユーザーの入力で動くフックだけが書く。指摘の ID を使うため、承認はリポジトリの外の一か所に置く。
@@ -18,7 +24,29 @@ readonly KN_FINDING_ID_LENGTH=12
 readonly KN_FINDING_ID_PATTERN="[0-9a-f]{${KN_FINDING_ID_LENGTH}}"
 
 readonly KN_COMMIT_HANDOFF_BAN='コミットは、今のセッションの AI ツールから実行します。ユーザーがコマンドを頼んだときを除き、監査を通せないときも、コミットのコマンドをユーザーに渡して実行を頼まないでください。'
+readonly KN_AUDIT_FAILURE_INSTRUCTION='表示した原因を解消してから、もう一度コミットしてください。同じ原因で続けて監査不能になったら、コミットを繰り返さず、ユーザーに報告してください。'
 readonly KN_LIMIT_REACHED_INSTRUCTION="コミット前の監査を ${KN_MAX_COMMIT_ATTEMPTS} 回通せませんでした。修正と再コミットを止め、残っている指摘と、ルールの修正を含む方針の見直しの案をユーザーに相談してください。上限の解除をユーザーに依頼するときは、残っている指摘が妥当でないことを、根拠となる条文を挙げて示してください。妥当でないことを示せない指摘があるときは、その指摘の根拠のルールの修正か、指摘への修正のしかたの見直しを提案してください。コミットを再開できるのは、ユーザーが AI ツールの入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力したあとです。${KN_COMMIT_HANDOFF_BAN}"
+
+# 開いているファイルディスクリプタを排他ロックする。引数は、番号と、ほかが持っているときに待つ (wait) か待たない (try) か。ロックできたら 0、待たずにロックできなければ 1、失敗したら 2 を返す。
+kn_lock_fd() {
+  perl -e 'use Fcntl qw(:flock);
+    my ($fd, $mode) = @ARGV;
+    open(my $handle, ">&=", $fd) or exit 2;
+    flock($handle, $mode eq "try" ? LOCK_EX | LOCK_NB : LOCK_EX) and exit 0;
+    exit($!{EWOULDBLOCK} ? 1 : 2);' "$1" "$2"
+}
+
+# 同時に書く監査を見分けるため、対象リポジトリとフックのプロセス ID を付けて、1 行を監査ログに追記する。引数は、対象リポジトリと本文。
+kn_append_audit_log_line() {
+  mkdir -p "$KN_AUDIT_LOG_DIR" || return 1
+  printf '# %s 対象リポジトリ: %s / 実行 %s / %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$1" "$$" "$2" >> "$KN_AUDIT_LOG_FILE"
+}
+
+# 監査基盤の障害を、ルール違反と区別して監査ログに書く。ログに書けないときもコミットを止める処理を続けるため、書けないことは標準エラーに出す。引数は、対象リポジトリと原因。
+kn_log_audit_failure() {
+  kn_append_audit_log_line "$1" "監査基盤の障害: $2" \
+    || printf '⚠️  監査ログ (%s) を書けない。\n' "$KN_AUDIT_LOG_FILE" >&2
+}
 
 # git と副コマンドの間に置ける -C <dir>・-c <key=value> (引数は quote を消した後に空になりうる)。
 readonly KN_GIT_GLOBAL_OPTS='([[:space:]]+-[Cc]([[:space:]]+[^[:space:]]+)?)*'
@@ -235,38 +263,64 @@ kn_build_attempt_count_path() {
   printf '%s/%s' "$KN_COMMIT_ATTEMPT_DIR" "$(printf '%s' "$git_dir" | shasum -a 256 | cut -d' ' -f1)"
 }
 
-# 今のワークツリーで、コミットが作られないまま試した回数を返す。記録が読めないか数でないときは 1 を返す。コミット先のリポジトリの中で呼ぶ。
+# 今のワークツリーの記録を、回数・最後に数えた HEAD とステージ内容・最後に数えた Bash の呼び出しの ID の順に、空白で区切った 1 行で返す。記録が無ければ回数は 0。記録が読めないか回数が数でないときは 1 を返す。コミット先のリポジトリの中で呼ぶ。
 kn_read_commit_attempts() {
-  local count_path count
+  local count_path count counted_content="" counted_call_id=""
   count_path=$(kn_build_attempt_count_path) || return 1
   if [ ! -e "$count_path" ]; then
     printf '0'
     return 0
   fi
-  count=$(cat "$count_path") || return 1
+  read -r count counted_content counted_call_id < "$count_path" || return 1
   [[ "$count" =~ ^[0-9]+$ ]] || return 1
-  printf '%s' "$count"
+  printf '%s %s %s' "$count" "$counted_content" "$counted_call_id"
 }
 
-# 今のワークツリーのコミットの試行の回数を記録する。コミット先のリポジトリの中で呼ぶ。
-kn_save_commit_attempts() {
-  local count="$1" count_path
-  count_path=$(kn_build_attempt_count_path) || return 1
+# 並列の監査と別のセッションが回数の記録を同時に書き換えないように、記録のロックをファイルディスクリプタ 6 で持つ。ロックはプロセスの終了で外れるため、サブシェルの中で呼ぶ。
+kn_lock_commit_attempts() {
   mkdir -p "$KN_COMMIT_ATTEMPT_DIR" || return 1
-  printf '%s\n' "$count" > "$count_path"
+  exec 6> "$KN_COMMIT_ATTEMPT_LOCK_FILE" || return 1
+  kn_lock_fd 6 wait
 }
+
+# ルール違反で拒否するコミットを回数に数え、数えたあとの回数を返す。引数は、Bash の呼び出しの ID と、審査した HEAD とステージ内容のツリー。コミット先のリポジトリの中で呼ぶ。
+# 監査エージェントと機械の監査の指摘が重なる呼び出しと、保存した監査の結果を再利用する再コミットを重ねて数えないように、同じ HEAD とステージ内容は 1 回だけ数える。
+kn_count_rejected_commit() (
+  call_id="$1" content="$2-$3"
+  count_path=$(kn_build_attempt_count_path) || exit 1
+  kn_lock_commit_attempts || exit 1
+  record=$(kn_read_commit_attempts) || exit 1
+  read -r count counted_content _ <<< "$record"
+  # 上限に達した記録を書き換えると、上限に達した呼び出しを見分けられなくなるため、上限からは数えない。
+  if [ "$count" -lt "$KN_MAX_COMMIT_ATTEMPTS" ] && [ "$content" != "$counted_content" ]; then
+    count=$(( count + 1 ))
+    # ロックを取らずに読む側が書きかけの記録を読まないようにするため、別のファイルに書いてから置き換える。
+    writing_path="${KN_COMMIT_ATTEMPT_DIR}.writing"
+    printf '%s %s %s\n' "$count" "$content" "$call_id" > "$writing_path" && mv "$writing_path" "$count_path" || exit 1
+  fi
+  printf '%s' "$count"
+)
 
 # 今のワークツリーのコミットの試行の回数を消す。コミット先のリポジトリの中で呼ぶ。
-kn_clear_commit_attempts() {
-  local count_path
-  count_path=$(kn_build_attempt_count_path) || return 1
+kn_clear_commit_attempts() (
+  count_path=$(kn_build_attempt_count_path) || exit 1
+  [ -e "$count_path" ] || exit 0
+  kn_lock_commit_attempts || exit 1
   rm -f "$count_path"
-}
+)
 
-# すべてのワークツリーのコミットの試行の回数を消す。
-kn_clear_all_commit_attempts() {
-  rm -f "${KN_COMMIT_ATTEMPT_DIR:?}"/*
-}
+# 上限に達したワークツリーと、記録が読めないワークツリーの、コミットの試行の回数を消す。ほかのセッションが上限の手前まで数えた回数は残す。
+kn_clear_limited_commit_attempts() (
+  [ -d "$KN_COMMIT_ATTEMPT_DIR" ] || exit 0
+  kn_lock_commit_attempts || exit 1
+  for count_path in "$KN_COMMIT_ATTEMPT_DIR"/*; do
+    [ -e "$count_path" ] || continue
+    if read -r count _ < "$count_path" && [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -lt "$KN_MAX_COMMIT_ATTEMPTS" ]; then
+      continue
+    fi
+    rm -f "$count_path" || exit 1
+  done
+)
 
 # ユーザーが入力した文を標準入力の JSON から取り出し、前後の空白を除いて返す。Claude Code と Codex の UserPromptSubmit は、どちらも prompt に入力を渡す。ツールの入力の形が変わるときは、この関数だけを直す。
 kn_read_user_prompt() {

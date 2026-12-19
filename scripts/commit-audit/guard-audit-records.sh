@@ -20,7 +20,7 @@ source "$COMMON_LIB" || reject "共有ロジック (${COMMON_LIB}) を読み込�
 attempt_dir_name=$(basename "$KN_COMMIT_ATTEMPT_DIR")
 approval_dir_name=$(basename "$KN_APPROVAL_DIR")
 readonly RECORD_DIR_PATTERN="${KN_AUDIT_RECORD_DIR_NAME}([^-[:alnum:]_]|\$)"
-readonly RECORD_FUNCTION_PATTERN='kn_(clear|clear_all|save)_commit_attempts|kn_record_audit_pass|kn_record_finding_approval'
+readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|clear_limited_commit_attempts|count_rejected_commit)|kn_record_audit_pass|kn_record_finding_approval'
 readonly PIPED_INPUT_SCRIPT_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*(release-attempt-limit|record-finding-approval)\.sh'
 readonly REDIRECTED_INPUT_SCRIPT_PATTERN='(release-attempt-limit|record-finding-approval)\.sh["'\'']?[[:space:]]*<'
 
