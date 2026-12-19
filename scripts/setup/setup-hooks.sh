@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# このリポジトリのフックを Claude Code の設定ファイル (既定は ~/.claude/settings.json) と Codex のフックの設定ファイルに登録し、パス指定付きのルールとスキルのリンクを Claude Code の設定ファイルと同じフォルダに作り、git のフックの置き場を設定し、共通ルールのリポジトリへのリンクと Codex の指示ファイルを作る。
+# Claude Code と Codex で、共通のルール・スキル・コミット前の監査を使えるようにする。
+# 引数は Claude Code の設定ファイルで、省略すると ~/.claude/settings.json にする。
 
 set -euo pipefail
 
@@ -87,7 +88,7 @@ claude_dir="$(dirname "$settings_file")"
 rules_dir="${main_checkout_dir}/rules"
 rule_links_dir="${claude_dir}/rules/keyandnotes-rules"
 
-mkdir -p "$rule_links_dir" "${claude_dir}/skills"
+mkdir -p "$rule_links_dir"
 # 移したか消したルールのリンクを残さないため、作り直す前に消す。
 find "$rule_links_dir" -type l -delete
 while IFS= read -r rule; do
@@ -98,16 +99,32 @@ while IFS= read -r rule; do
 done < <(find "$rules_dir" -type f -name '*.md')
 printf 'ルールのリンクを作った: %s\n' "$rule_links_dir"
 
-for skill in "$rules_dir"/skills/*/; do
-  link="${claude_dir}/skills/$(basename "$skill")"
-  # 同じ名前の利用者のスキルを壊さないため、リンクでないものがあるときは中止する。
-  if [ -e "$link" ] && [ ! -L "$link" ]; then
-    printf '%s がリンクでないため、スキルのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$link" >&2
-    exit 1
-  fi
-  ln -sfn "${skill%/}" "$link"
-done
-printf 'スキルのリンクを作った: %s\n' "${claude_dir}/skills"
+link_skills() {
+  local skills_dir="$1" skill link
+  mkdir -p "$skills_dir"
+  # 削除や改名をしたスキルのリンクを残さないため、このリポジトリのスキルを指していて指す先が無いリンクを消す。
+  for link in "$skills_dir"/*; do
+    if [ -L "$link" ] && [ ! -e "$link" ] && [[ "$(readlink "$link")" == "${rules_dir}/skills/"* ]]; then
+      rm "$link"
+    fi
+  done
+  for skill in "$rules_dir"/skills/*/; do
+    # スキルが 1 件も無いときは、展開されないワイルドカードがそのまま渡るため、飛ばす。
+    [ -d "$skill" ] || continue
+    link="${skills_dir}/$(basename "$skill")"
+    # 利用者が登録した同じ名前のスキルを壊さないため、このリポジトリを指すリンクでないものがあるときは中止する。
+    if { [ -e "$link" ] || [ -L "$link" ]; } && [[ "$(readlink "$link")" != "${main_checkout_dir}/"* ]]; then
+      printf '%s がこのリポジトリへのリンクでないため、スキルのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$link" >&2
+      exit 1
+    fi
+    ln -sfn "${skill%/}" "$link"
+  done
+  printf 'スキルのリンクを作った: %s\n' "$skills_dir"
+}
+
+link_skills "${claude_dir}/skills"
+# Codex は利用者のスキルを CODEX_HOME でなくホームフォルダの下から読むため、リンク先は HOME を基準にする。
+link_skills "${HOME}/.agents/skills"
 
 # どのリポジトリの git commit にも、コミット前の監査を通ったかの確認を効かせるため、git のフックの置き場を全リポジトリ共通で指定する。
 git config --global core.hooksPath "${scripts_dir}/git-hooks"
