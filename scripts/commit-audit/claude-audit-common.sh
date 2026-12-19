@@ -8,7 +8,7 @@ readonly REPOS_CONFIG_FILE="${KN_SHARED_REPO_DIR}/scripts/commit-audit/config/au
 
 readonly KN_MAX_COMMIT_ATTEMPTS=3
 readonly KN_LIMIT_RELEASE_PHRASE='コミット前監査の上限を解除'
-# 利用者の解除で全リポジトリの回数をまとめて消せるようにするため、回数はリポジトリの外の一か所に置く。
+# 利用者の解除で全リポジトリの上限に達した回数をまとめて消せるようにするため、回数はリポジトリの外の一か所に置く。
 readonly KN_COMMIT_ATTEMPT_DIR="${HOME}/.claude/kn-commit-audit-attempts"
 # 上限の解除が回数の記録を消すときもロックのファイルが残るようにするため、記録の置き場の外に置く。
 readonly KN_COMMIT_ATTEMPT_LOCK_FILE="${KN_COMMIT_ATTEMPT_DIR}.lock"

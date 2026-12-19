@@ -38,7 +38,6 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null) || f
 
 exec_cmd=$(kn_extract_exec_cmd "$cmd")
 kn_is_commit_command "$exec_cmd" || exit 0
-tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
 
 target_cwd=$(kn_resolve_commit_dir "$cmd" "$input")
 cd "$target_cwd" 2>/dev/null || exit 0
@@ -49,6 +48,7 @@ kn_move_to_repo_toplevel 2>/dev/null || fail_closed "commit 先 (${target_cwd}) 
 repos_config=$(kn_load_repos_config "$REPOS_CONFIG_FILE") || fail_closed "$repos_config"
 repo_name=$(kn_repo_name "$PWD")
 kn_is_audit_target "$repos_config" "$repo_name" || exit 0
+tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
 
 staged=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" 2>/dev/null)
 if [ -z "$staged" ]; then

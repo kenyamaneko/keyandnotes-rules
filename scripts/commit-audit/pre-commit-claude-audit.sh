@@ -147,6 +147,8 @@ log_audit_entry() {
 }
 
 commit_attempts=0
+# 監査の終わり方を表すログの文に添える、コミットの試行に数えたことの説明。
+counted_note=""
 repo_name=""
 
 is_at_attempt_limit() {
@@ -163,7 +165,7 @@ describe_next_action() {
 }
 
 fail_closed() {
-  audit_outcome="監査基盤の障害"
+  audit_outcome="監査基盤の障害${counted_note}"
   kn_log_audit_failure "$repo_name" "$1"
   printf '⚠️  pre-commit-claude-audit: %s 監査不能のため fail-safe で commit ブロック。%s\n' "$1" "$(describe_next_action "$KN_AUDIT_FAILURE_INSTRUCTION")" >&2
   exit 2
@@ -190,6 +192,7 @@ check_attempt_limit() {
 count_rejected_commit() {
   commit_attempts=$(kn_count_rejected_commit "$tool_use_id" "$head_commit" "$staged_tree") \
     || fail_closed "コミットの試行の回数を記録 (${KN_COMMIT_ATTEMPT_DIR}) に書けない。"
+  counted_note=" / ルール違反あり、試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS}"
 }
 
 # 実行前のフックからは、同じコマンドでステージしてからコミットする場合のステージ内容が見えず、無審査でコミットが通るため、ステージ操作とコミットの同居を拒否する。
@@ -689,7 +692,7 @@ emit_decision() {
     deny) audit_outcome="ルール違反で拒否" ;;
     ask) audit_outcome="ルール違反の確認" ;;
   esac
-  audit_outcome+=" / 試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS}"
+  audit_outcome+="$counted_note"
   jq -nc --arg d "$decision" --arg r "$reason" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}}'
   exit 0
 }
@@ -727,7 +730,6 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null) || f
 exec_cmd=$(kn_extract_exec_cmd "$cmd")
 kn_is_commit_command "$exec_cmd" || exit 0
 staging_message=$(kn_find_staging_with_commit "$exec_cmd")
-tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
 
 commit_dir=$(kn_resolve_commit_dir "$cmd" "$input")
 if ! { cd "$commit_dir" 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1; }; then
@@ -746,6 +748,7 @@ if ! kn_is_audit_target "$repos_config" "$repo_name"; then
   reject_staging_with_commit
   exit 0
 fi
+tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
 check_attempt_limit
 reject_staging_with_commit
 git_dir=$(git rev-parse --path-format=absolute --git-dir) || fail_closed 'commit 先の git ディレクトリを求められない。'
