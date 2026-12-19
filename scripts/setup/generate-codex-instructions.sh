@@ -53,7 +53,8 @@ trap 'rm -f "$temporary_file"' EXIT
 ## ルールのファイルの場所
 
 - keyandnotes-rules リポジトリは `~/.keyandnotes-rules` にある。共通ルールのファイル (例: `coding.md`) は `~/.keyandnotes-rules/rules/` にある
-- リポジトリ固有のルールは、作業するリポジトリの `rules/principles.md` にある。読み込まれていないときは、作業の前に全文読む。keyandnotes-rules では、以下の本文が固有ルールである
+- 子リポジトリの固有ルールは、作業するリポジトリの `rules/principles.md` にある。読み込まれていないときは、作業の前に全文読む
+- keyandnotes-rules 自身の作業 (ワークツリーを含む) では、`~/.keyandnotes-rules/local/rules/` のうち作業に関係する固有ルールを、作業の前に読む。固有ルールの編集にはユーザーの明示的な許可が要る
 - 固有ルールの中の `@` で始まるファイル指定は展開されない。指定されたファイルを、固有ルールのあるフォルダから読む
 
 HEADER

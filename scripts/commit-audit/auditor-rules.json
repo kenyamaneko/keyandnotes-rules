@@ -100,9 +100,6 @@
     "test-selection.md": {
       "auditor": "test_design"
     },
-    "test-targets.md": {
-      "auditor": "test_design"
-    },
     "testing.md": {
       "split_level": 3,
       "sections": {

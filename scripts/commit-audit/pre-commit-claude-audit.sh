@@ -5,6 +5,7 @@ set -uo pipefail
 
 readonly DIFF_CONTEXT_LINES=10
 readonly DEFAULT_OVERLAY_DIR="rules"
+readonly SHARED_REPO_OVERLAY_DIR="local/rules"
 
 # package-lock.json は生成されるファイルで、ルール違反の対象にならないため、リポジトリによらず監査する差分から外す。
 excluded_pathspecs=(':(exclude,glob)**/package-lock.json')
@@ -851,10 +852,18 @@ config_valid=$(jq -r '
 ' "$config_file" 2>/dev/null)
 [ "$config_valid" = "true" ] || fail_closed "リポジトリ ${repo_name} の設定 (${REPOS_CONFIG_FILE}) の形式が不正。書けるのは overlay_dir (空でない文字列)、extra_docs (文字列の配列)、data_files (空でない文字列の配列) だけ。"
 
-overlay_dir=$(jq -r --arg default "$DEFAULT_OVERLAY_DIR" '.overlay_dir // $default' "$config_file")
+shared_repo_root=$(kn_main_checkout_root "$SHARED_REPO_DIR") || fail_closed '共通ルールのリポジトリの本体のチェックアウトを求められない。'
+default_overlay_dir="$DEFAULT_OVERLAY_DIR"
+if [ "$expected_repo_root" = "$shared_repo_root" ]; then
+  default_overlay_dir="$SHARED_REPO_OVERLAY_DIR"
+fi
+overlay_dir=$(jq -r --arg default "$default_overlay_dir" '.overlay_dir // $default' "$config_file")
 overlay_path=$(cd "${expected_repo_root}/${overlay_dir}" 2>/dev/null && pwd -P)
 if [ -z "$overlay_path" ] && jq -e 'has("overlay_dir")' "$config_file" >/dev/null; then
   fail_closed "リポジトリ ${repo_name} の設定 (${REPOS_CONFIG_FILE}) の overlay_dir ${overlay_dir} が見つからない。リポジトリのルートからの正しいパスに直すか、overlay_dir の行を消して。"
+fi
+if [ -z "$overlay_path" ] && [ "$expected_repo_root" = "$shared_repo_root" ]; then
+  fail_closed "リポジトリ ${repo_name} の固有ルールの置き場 (${expected_repo_root}/${overlay_dir}) が見つからない。本体のチェックアウトを確認してください。"
 fi
 OVERLAY_RULES=""
 [ -n "$overlay_path" ] && [ "$overlay_path" != "$BASE_RULES" ] && OVERLAY_RULES="$overlay_path"
@@ -915,7 +924,6 @@ run_ai_audit() {
   export_staged_files || fail_closed "ステージした内容を展開できない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null)"
 
   # 共通ルールと対応表が食い違ったまま共通ルールのリポジトリにコミットされると、すべてのリポジトリの監査が失敗するため、ステージした内容どうしを突き合わせる。
-  shared_repo_root=$(kn_main_checkout_root "$SHARED_REPO_DIR") || fail_closed '共通ルールのリポジトリの本体のチェックアウトを求められない。'
   if [ "$expected_repo_root" = "$shared_repo_root" ]; then
     python3 -I "${staged_files_dir}/${AUDITOR_PLAN_SCRIPT_PATH}" "${staged_files_dir}/rules" "${staged_files_dir}/${AUDITOR_MAP_PATH}" 2>"$err_file" \
       || reject_command "ステージした共通ルールと監査担当ルール対応表 (${AUDITOR_MAP_PATH}) が食い違っているため、コミットを止めた。このままコミットすると、すべてのリポジトリの監査が失敗する。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null)"
