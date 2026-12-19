@@ -43,11 +43,17 @@
 
 ## [base] ドキュメント方針
 
-ドキュメント (ADR・設計文書・README 等) と docs コメントの書き方は @documentation.md に従う。手順書・ADR・BDR・用語集を書くときと、ADR・BDR を提案するときは、document-types.md も読んで従う。
+ドキュメント (ADR・設計文書・README 等) と docs コメントの書き方は documentation.md に従う。次の作業の前には、documentation.md と notation-table.md を読む。
+
+- ドキュメントを作成・編集するとき
+- コードコメントを書くとき
+- 報告用の HTML を作るとき
+
+手順書・ADR・BDR・用語集を書くときと、ADR・BDR を提案するときは、document-types.md も読んで従う。
 
 ## [base] 表記の対応表
 
-避ける表記と使う表記は @notation-table.md に従う。
+避ける表記と使う表記は notation-table.md に従う。
 
 ## [base] ルールの追加と変更
 
