@@ -24,6 +24,8 @@ kn_list_added_lines() {
 
 # 今ステージされている内容の違反を、指摘の一覧 (JSON) で返す。ステージした内容を読めなければ 1 を返す。コミット先のリポジトリのルートで呼ぶ。
 kn_collect_machine_findings() {
+  # UTF-8 でないファイルでも検査できるようにするため、バイト単位で扱う。
+  local -x LC_ALL=C
   local staged agents_changes added_workflows added_lines file_diff content f number text
   local findings='[]'
 
@@ -72,7 +74,7 @@ kn_collect_machine_findings() {
     case "$f" in
       *.tf)
         file_diff=$(kn_diff_staged_files 20 "$f") || return 1
-        if LC_ALL=C awk '
+        if awk '
           BEGIN { in_var = 0; depth = 0 }
           /^@@/ { in_var = 0; depth = 0; next }
           /^[+ ]variable[[:space:]]+"/ { in_var = 1; depth = 0 }
