@@ -69,6 +69,7 @@ readonly FINDING_JQ_DEFINITIONS='def is_autofix: .clarity == "obvious";
 def clarity_label: if .clarity == "obvious" then "🔴明白なルール違反" else "🟡解釈次第" end;
 def neglect_risk_label: if .neglect_risk == "low" then "🟢低い" else "🔴高い" end;
 def sort_by_neglect_risk: sort_by(if .neglect_risk == "low" then 1 else 0 end);
+def finding_line: "\(.file):\(.line)  " + ([.bases[] | "[\(.auditor)] \(.rule)"] | join(" / "));
 def kind_label: if is_autofix then "自律修正" else "要確認" end;
 def merge_findings: group_by([.file, .line, .clarity]) | map({
   file: .[0].file,
@@ -177,7 +178,7 @@ reject_command() {
 
 # 前回の審査から変わっていないステージ内容で、前回の審査の指摘がすべて確認の要る指摘で、すべて承認されているなら 0 を返す。ユーザーの承認のあとの再コミットが、試行の上限に止められないようにするための判定で、審査自体は省略しない。コミット先のリポジトリの中で呼ぶ。
 is_unchanged_and_fully_approved() {
-  local state_path tree head_now findings finding finding_id
+  local state_path tree head_now findings finding resolved
   state_path="$(git rev-parse --path-format=absolute --git-dir)/${AUDITOR_STATE_FILE_NAME}" || return 1
   [ -f "$state_path" ] || return 1
   tree=$(kn_write_staged_tree) || return 1
@@ -188,8 +189,8 @@ is_unchanged_and_fully_approved() {
   [ -n "$findings" ] && [ "$findings" != "[]" ] || return 1
   while IFS= read -r finding; do
     [ "$(printf '%s' "$finding" | jq -r '.clarity')" = "obvious" ] && return 1
-    finding_id=$(kn_build_finding_id "$tree" "$finding") || return 1
-    kn_is_finding_approved "$finding_id" || return 1
+    resolved=$(kn_resolve_finding_approval "$session_key" "$tree" "$finding") || return 1
+    [ "${resolved%% *}" = approved ] || return 1
   done < <(printf '%s' "$findings" | jq -c '.[]')
 }
 
@@ -684,9 +685,14 @@ format_findings() {
   jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n" + ([.bases[] | "    監査エージェント: \(.auditor)\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"] | join("\n"))'
 }
 
-# 理由の後半は読まれにくいため、指摘ごとの 1 行の一覧を詳細より前に出す。承認が要る指摘には、承認 ID を付ける。
+# 理由の後半は読まれにくいため、指摘ごとの 1 行の一覧を詳細より前に出す。承認が要る指摘には、ユーザーが承認に使う番号を付ける。
 format_finding_summary() {
-  jq -r '.[] | "- \(if .approval_id then "[承認 ID: \(.approval_id)] " else "" end)\(.file):\(.line)  " + ([.bases[] | "[\(.auditor)] \(.rule)"] | join(" / "))'
+  jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(if .number then "[指摘 \(.number)] " else "" end)" + finding_line'
+}
+
+# 承認待ちの指摘の 1 行の説明を返す。引数は、指摘 (JSON)。
+describe_finding_in_one_line() {
+  printf '%s' "$1" | jq -r "${FINDING_JQ_DEFINITIONS}"' finding_line'
 }
 
 # 監査していない内容のコミットを通さないため、監査した HEAD とステージ内容が、今コミットする内容と同じかを確かめる。
@@ -769,6 +775,7 @@ if ! kn_is_audit_target "$repos_config" "$repo_name"; then
   exit 0
 fi
 tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
+session_key=$(kn_build_session_key "$input") || fail_closed '入力の JSON に会話の ID (session_id) が無い。'
 check_attempt_limit
 reject_staging_with_commit
 git_dir=$(git rev-parse --path-format=absolute --git-dir) || fail_closed 'commit 先の git ディレクトリを求められない。'
@@ -914,22 +921,25 @@ autofix_count=$(printf '%s' "$autofix" | jq 'length')
 escalate_count=$(printf '%s' "$escalate" | jq 'length')
 
 # 承認されていない指摘だけを残す。承認は、承認したステージ内容の指摘にしか効かない。
-approved_ids=()
+approved_refs=()
 unapproved_findings='[]'
+pending_findings=()
+pending_ids=()
 while IFS= read -r finding; do
   [ -z "$finding" ] && continue
-  finding_id=$(kn_build_finding_id "$staged_tree" "$finding") || fail_closed '指摘の ID を作れない。'
-  if kn_is_finding_approved "$finding_id"; then
-    approved_ids+=("$finding_id")
+  resolved=$(kn_resolve_finding_approval "$session_key" "$staged_tree" "$finding") || fail_closed '指摘の ID を作れない。'
+  if [ "${resolved%% *}" = approved ]; then
+    approved_refs+=("${resolved#* }")
   else
-    unapproved_findings=$(printf '%s' "$unapproved_findings" | jq -c --argjson finding "$finding" --arg id "$finding_id" '. + [$finding + {approval_id: $id}]')
+    pending_findings+=("$finding")
+    pending_ids+=("${resolved#* }")
   fi
 done < <(printf '%s' "$escalate" | jq -c '.[]')
-unapproved_count=$(printf '%s' "$unapproved_findings" | jq 'length')
+unapproved_count=${#pending_findings[@]}
 
 # 承認した指摘だけが残るコミットは、ルール違反で拒否しないため、試行に数えない。
 if [ "$autofix_count" -eq 0 ] && [ "$unapproved_count" -eq 0 ]; then
-  record_pass "${approved_ids[@]}"
+  record_pass "${approved_refs[@]}"
   log_audit_entry "approved" "$repo_name" "$all_findings" || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
   audit_outcome="確認が要る指摘はすべて承認済み"
   exit 0
@@ -962,10 +972,20 @@ if [ "$autofix_count" -gt 0 ]; then
   emit_decision "deny" "$reason"
 fi
 
+# ユーザーに示した指摘の番号と、承認される指摘を一致させるため、承認を求める指摘だけに番号を振る。
+for index in "${!pending_findings[@]}"; do
+  finding="${pending_findings[$index]}"
+  finding_number=$(kn_register_pending_finding "$session_key" claude "$tool_use_id" "$head_commit" "$staged_tree" "${pending_ids[$index]}" "$(describe_finding_in_one_line "$finding")") \
+    || fail_closed "承認待ちの指摘の一覧 (${KN_PENDING_DIR}) に書けない。"
+  unapproved_findings=$(printf '%s' "$unapproved_findings" | jq -c --argjson finding "$finding" --argjson number "$finding_number" '. + [$finding + {number: $number}]')
+done
+
+# 「全件」がユーザーに示していない指摘を承認しないよう、同じ Bash の呼び出しで機械の監査が加えた指摘も含めて、承認待ちの指摘のすべてを示す。
+pending_total=$(kn_count_pending_findings "$session_key") || fail_closed "承認待ちの指摘の一覧 (${KN_PENDING_DIR}) を読めない。"
 reason=$(
-  printf '試行 %d/%d。確認が要る指摘 %d 件を検出 (全文: %s)。コミットは、ユーザーが承認した指摘だけを通します。ユーザーに各指摘を示し、承認する指摘を聞いてください。承認するときは、ユーザーが AI ツールの入力欄に「%s」に続けて承認する指摘の承認 ID を空白で区切って入力します。AI が承認を記録することはできません。承認が済むまで再コミットしないでください。\n\n' \
-    "$commit_attempts" "$KN_MAX_COMMIT_ATTEMPTS" "$unapproved_count" "$KN_AUDIT_LOG_FILE" "$KN_APPROVAL_PHRASE"
-  printf '%s' "$unapproved_findings" | format_finding_summary
+  printf '試行 %d/%d。確認が要る指摘を検出 (全文: %s)。コミットは、ユーザーが承認した指摘だけを通します。\n%s\n\n' \
+    "$commit_attempts" "$KN_MAX_COMMIT_ATTEMPTS" "$KN_AUDIT_LOG_FILE" "$(kn_describe_approval_request "$pending_total")"
+  kn_format_pending_findings "$session_key"
   printf '\n\n'
   printf '%s' "$unapproved_findings" | format_findings
   printf '\n\n%s' "$KN_COMMIT_HANDOFF_BAN"

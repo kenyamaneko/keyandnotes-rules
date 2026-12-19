@@ -49,6 +49,7 @@ repos_config=$(kn_load_repos_config "$REPOS_CONFIG_FILE") || fail_closed "$repos
 repo_name=$(kn_repo_name "$PWD")
 kn_is_audit_target "$repos_config" "$repo_name" || exit 0
 tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
+session_key=$(kn_build_session_key "$input") || fail_closed '入力の JSON に会話の ID (session_id) が無い。'
 
 staged=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" 2>/dev/null)
 # AGENTS.md は削除・リンクの置き換え・名前の変更も禁止するため、すべての変更を対象にする。
@@ -187,28 +188,32 @@ if [ "$hard_n" -gt 0 ]; then
 fi
 
 staged_tree=$(kn_write_staged_tree) || fail_closed 'ステージ内容のツリーを作れない。'
-approved_ids=()
-unapproved_lines=()
+head_commit=$(git rev-parse --verify --quiet HEAD)
+approved_refs=()
+unapproved_count=0
 for v in "${soft_violations[@]}"; do
-  finding_id=$(kn_build_finding_id "$staged_tree" "$v") || fail_closed '指摘の ID を作れない。'
-  if kn_is_finding_approved "$finding_id"; then
-    approved_ids+=("$finding_id")
+  resolved=$(kn_resolve_finding_approval "$session_key" "$staged_tree" "$v") || fail_closed '指摘の ID を作れない。'
+  if [ "${resolved%% *}" = approved ]; then
+    approved_refs+=("${resolved#* }")
   else
-    unapproved_lines+=("[承認 ID: ${finding_id}] ${v}")
+    kn_register_pending_finding "$session_key" machine "$tool_use_id" "$head_commit" "$staged_tree" "${resolved#* }" "$v" >/dev/null \
+      || fail_closed "承認待ちの指摘の一覧 (${KN_PENDING_DIR}) に書けない。"
+    unapproved_count=$((unapproved_count + 1))
   fi
 done
 
-if [ "${#unapproved_lines[@]}" -eq 0 ]; then
-  record_pass "${approved_ids[@]}"
+if [ "$unapproved_count" -eq 0 ]; then
+  record_pass "${approved_refs[@]}"
   exit 0
 fi
 
+# 「全件」がユーザーに示していない指摘を承認しないよう、同じ Bash の呼び出しで AI の監査が加えた指摘も含めて、承認待ちの指摘のすべてを示す。
+pending_total=$(kn_count_pending_findings "$session_key") || fail_closed "承認待ちの指摘の一覧 (${KN_PENDING_DIR}) を読めない。"
 {
-  printf '\n❌ pre-commit-machine-audit: 承認されていない SOFT 違反 %d 件を検出 (target: %s)\n' "${#unapproved_lines[@]}" "$target_cwd"
-  for line in "${unapproved_lines[@]}"; do
-    printf '  - %s\n' "$line"
-  done
-  printf '\nユーザーに違反を示し、意図した編集 (ユーザーによる手動修正等) かを聞いてください。承認するときは、ユーザーが AI ツールの入力欄に「%s」に続けて承認する違反の承認 ID を空白で区切って入力します。AI が承認を記録することはできません。承認が済むまで再コミットしないでください。\n' "$KN_APPROVAL_PHRASE"
+  printf '\n❌ pre-commit-machine-audit: 承認されていない SOFT 違反を検出 (target: %s)\n' "$target_cwd"
+  kn_format_pending_findings "$session_key"
+  printf '\n%s\n' "$(kn_describe_approval_request "$pending_total")"
+  printf '意図した編集 (ユーザーによる手動修正等) かも、ユーザーに聞いてください。\n'
   printf '%s\n' "$KN_COMMIT_HANDOFF_BAN"
 } >&2
 exit 2

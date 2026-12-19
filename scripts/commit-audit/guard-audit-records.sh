@@ -19,8 +19,9 @@ source "$COMMON_LIB" || reject "共有ロジック (${COMMON_LIB}) を読み込�
 # 記録の場所の名前、記録を書き換える関数の呼び出し、解除と承認のスクリプトに入力を渡す実行を、記録の操作とみなす。
 attempt_dir_name=$(basename "$KN_COMMIT_ATTEMPT_DIR")
 approval_dir_name=$(basename "$KN_APPROVAL_DIR")
+pending_dir_name=$(basename "$KN_PENDING_DIR")
 readonly RECORD_DIR_PATTERN="${KN_AUDIT_RECORD_DIR_NAME}([^-[:alnum:]_]|\$)"
-readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|clear_limited_commit_attempts|count_rejected_commit)|kn_record_audit_pass|kn_record_finding_approval'
+readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|clear_limited_commit_attempts|count_rejected_commit)|kn_record_audit_pass|kn_record_finding_approval|kn_register_pending_finding'
 readonly PIPED_INPUT_SCRIPT_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*(release-attempt-limit|record-finding-approval)\.sh'
 readonly REDIRECTED_INPUT_SCRIPT_PATTERN='(release-attempt-limit|record-finding-approval)\.sh["'\'']?[[:space:]]*<'
 
@@ -35,6 +36,7 @@ target=$(jq -er '
 grep -qE \
   -e "$attempt_dir_name" \
   -e "$approval_dir_name" \
+  -e "$pending_dir_name" \
   -e "$RECORD_DIR_PATTERN" \
   -e "$AUDITOR_STATE_FILE_NAME" \
   -e "$RECORD_FUNCTION_PATTERN" \
@@ -42,4 +44,4 @@ grep -qE \
   -e "$REDIRECTED_INPUT_SCRIPT_PATTERN" <<< "$target" \
   || exit 0
 
-reject "コミット前の監査の記録を操作することはできません。上限の解除と指摘の承認ができるのは、ユーザーが AI ツールの入力欄に「${KN_LIMIT_RELEASE_PHRASE}」か「${KN_APPROVAL_PHRASE}」に続けて承認 ID を入力したときだけです。"
+reject "コミット前の監査の記録を操作することはできません。上限の解除と指摘の承認ができるのは、ユーザーが AI ツールの入力欄に「${KN_LIMIT_RELEASE_PHRASE}」と入力するか、「${KN_APPROVAL_PHRASE}」に続けて指摘の番号か「${KN_APPROVAL_ALL_WORD}」を入力したときだけです。"
