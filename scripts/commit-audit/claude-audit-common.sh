@@ -36,6 +36,12 @@ kn_append_audit_log_line() {
   printf '# %s 対象リポジトリ: %s / 実行 %s / %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$1" "$$" "$2" >> "$KN_AUDIT_LOG_FILE"
 }
 
+# 監査基盤の障害を、ルール違反と区別して監査ログに書く。ログに書けないときもコミットを止める処理を続けるため、書けないことは標準エラーに出す。引数は、対象リポジトリと原因。
+kn_log_audit_failure() {
+  kn_append_audit_log_line "$1" "監査基盤の障害: $2" \
+    || printf '⚠️  監査ログ (%s) を書けない。\n' "$KN_AUDIT_LOG_FILE" >&2
+}
+
 # git と副コマンドの間に置ける -C <dir>・-c <key=value> (引数は quote を消した後に空になりうる)。
 readonly KN_GIT_GLOBAL_OPTS='([[:space:]]+-[Cc]([[:space:]]+[^[:space:]]+)?)*'
 

@@ -164,8 +164,7 @@ describe_next_action() {
 
 fail_closed() {
   audit_outcome="監査基盤の障害"
-  log_audit_line "監査基盤の障害: $1" \
-    || printf '⚠️  pre-commit-claude-audit: 監査ログ (%s) を書けない。\n' "$KN_AUDIT_LOG_FILE" >&2
+  kn_log_audit_failure "$repo_name" "$1"
   printf '⚠️  pre-commit-claude-audit: %s 監査不能のため fail-safe で commit ブロック。%s\n' "$1" "$(describe_next_action "$KN_AUDIT_FAILURE_INSTRUCTION")" >&2
   exit 2
 }
@@ -686,7 +685,11 @@ record_pass() {
 emit_decision() {
   local decision="$1" reason="$2"
   log_audit_entry "$decision" "$repo_name" "$all_findings" || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
-  audit_outcome="ルール違反で ${decision} / 試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS}"
+  case "$decision" in
+    deny) audit_outcome="ルール違反で拒否" ;;
+    ask) audit_outcome="ルール違反の確認" ;;
+  esac
+  audit_outcome+=" / 試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS}"
   jq -nc --arg d "$decision" --arg r "$reason" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}}'
   exit 0
 }

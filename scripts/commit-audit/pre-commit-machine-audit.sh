@@ -18,9 +18,8 @@ repo_name=""
 
 fail_closed() {
   # 共有ロジックを読み込めないときもこの関数で止めるため、ログの関数と指示が未定義でも出力できるようにする。
-  if declare -F kn_append_audit_log_line >/dev/null; then
-    kn_append_audit_log_line "$repo_name" "機械の監査: 監査基盤の障害: $1" \
-      || printf '⚠️  pre-commit-machine-audit: 監査ログ (%s) を書けない。\n' "$KN_AUDIT_LOG_FILE" >&2
+  if declare -F kn_log_audit_failure >/dev/null; then
+    kn_log_audit_failure "$repo_name" "機械の監査: $1"
   fi
   printf '⚠️  pre-commit-machine-audit: %s 監査不能のため fail-safe で commit ブロック。%s%s\n' "$1" "${KN_AUDIT_FAILURE_INSTRUCTION-}" "${KN_COMMIT_HANDOFF_BAN-}" >&2
   exit 2
