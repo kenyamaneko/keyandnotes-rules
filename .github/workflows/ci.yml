@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: kenyamaneko/keyandnotes-tools
-          ref: v1.3.0
+          ref: v2.0.0
           path: tools
 
       - name: Setup Python
@@ -43,9 +43,6 @@ jobs:
       # ルールだけを変えた PR は後続のジョブがスキップされるため、すべての PR で実行するこのジョブで突き合わせる
       - name: Check auditor rule map
         run: python -I scripts/commit-audit/plan_auditor_rules.py rules scripts/commit-audit/auditor-rules.json
-
-      - name: Install change detection dependencies
-        run: python -m pip install -r tools/requirements.txt
 
       - name: Detect code change
         id: detect
@@ -110,7 +107,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: kenyamaneko/keyandnotes-tools
-          ref: v1.3.0
+          ref: v2.0.0
           path: tools
 
       - name: Setup Python
