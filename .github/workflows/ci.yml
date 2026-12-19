@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  # main への必須ステータスチェックが全 PR で発火する必要があるため、paths-ignore は設定しない。
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect Code Change
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    concurrency:
+      group: ci-${{ github.head_ref || github.ref }}-changes
+      cancel-in-progress: true
+    outputs:
+      changed: ${{ steps.detect.outputs.changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Checkout keyandnotes-tools
+        uses: actions/checkout@v7
+        with:
+          repository: kenyamaneko/keyandnotes-tools
+          ref: v1.3.0
+          path: tools
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install change detection dependencies
+        run: python -m pip install -r tools/requirements.txt
+
+      - name: Detect code change
+        id: detect
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          PYTHONPATH=tools python -m change_detection \
+            --pull-request-base "$PR_BASE_SHA" --head HEAD --output-file "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    needs: changes
+    # 依存するジョブの失敗でスキップされたジョブは必須のステータスチェックの合格扱いになるため、変更判定が失敗したときもこのジョブを実行して失敗させる
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.changed == 'true') }}
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    concurrency:
+      group: ci-${{ github.head_ref || github.ref }}-test
+      cancel-in-progress: true
+    steps:
+      - name: Fail when change detection failed
+        if: needs.changes.result != 'success'
+        run: |
+          echo '::error::Detect Code Change ジョブが成功していない。そのジョブのログを確認して再実行する'
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install test dependencies
+        run: python -m pip install pytest
+
+      - name: Run script tests
+        run: make test
+
+      - name: Upload JUnit XML
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-scripts
+          path: test-results/junit.xml
+          retention-days: 7
+
+  test-case-catalog:
+    name: Generate Test Case Catalog
+    needs: [changes, test]
+    if: needs.changes.outputs.changed == 'true' && needs.test.result == 'success'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    concurrency:
+      group: ci-${{ github.head_ref || github.ref }}-test-case-catalog
+      cancel-in-progress: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Checkout catalog tools
+        uses: actions/checkout@v7
+        with:
+          repository: kenyamaneko/keyandnotes-tools
+          ref: v1.3.0
+          path: tools
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build catalog CSS
+        run: |
+          npm ci --prefix tools
+          npm run build:css --prefix tools
+
+      - name: Download JUnit XML
+        uses: actions/download-artifact@v8
+        with:
+          name: junit-scripts
+          path: junit-artifacts
+
+      - name: Generate catalog HTML
+        run: |
+          jq --arg commit "$GITHUB_SHA" --arg css "tools/test_case_catalog/test_case_catalog.css" \
+            '. + {commit: $commit, css: $css, results: [{language: "Python", path: "junit-artifacts/junit.xml"}]}' \
+            catalog.base.json > catalog.json
+          mkdir -p catalog
+          python tools/test_case_catalog/generate_test_case_catalog.py --config catalog.json > catalog/index.html
+
+      - name: Upload catalog
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-case-catalog
+          path: catalog/index.html
+          retention-days: 7

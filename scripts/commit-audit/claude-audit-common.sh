@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # コミット前の監査のフック・上限を解除するフック・試行の回数の記録の操作を拒否するフック・git のフック・報告の検査・フックを登録する setup-hooks.sh から読み込まれる。
-# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・監査に注入する共通ルールの一覧の導出・ステージ内容の読み取り・監査を通した記録とコミットの試行の回数の読み書き・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
+# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録とコミットの試行の回数の読み書き・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
 
 KN_SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly KN_SHARED_REPO_DIR
@@ -224,22 +224,4 @@ kn_clear_commit_attempts() {
 # すべてのワークツリーのコミットの試行の回数を消す。
 kn_clear_all_commit_attempts() {
   rm -f "${KN_COMMIT_ATTEMPT_DIR:?}"/*
-}
-
-# 監査に注入する共通ルール (principles.md を除く、rules の直下の文書とスキル) を1行1件で返す。principles.md が無いときは非ゼロで終了する。
-# 条件付きで読み込む規約は principles.md から @import しないため、ファイルの一覧から集める。
-kn_auto_inject_refs() {
-  local base_rules_dir="$1"
-  local path
-
-  if [ ! -f "${base_rules_dir}/principles.md" ]; then
-    printf 'kn_auto_inject_refs: principles.md が %s に見つかりません。\n' "$base_rules_dir" >&2
-    return 2
-  fi
-
-  for path in "$base_rules_dir"/*.md "$base_rules_dir"/skills/*/SKILL.md; do
-    [ -f "$path" ] || continue
-    [ "$path" = "${base_rules_dir}/principles.md" ] && continue
-    printf '%s\n' "${path#"${base_rules_dir}/"}"
-  done
 }
