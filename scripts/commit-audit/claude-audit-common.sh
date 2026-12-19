@@ -197,11 +197,6 @@ readonly AUDITOR_STATE_FILE_NAME="kn-commit-audit-unit-state.json"
 # 大きい変更の監査が打ち切られないようにするため、Claude の監査のフックの制限時間 (秒) は既定の 600 秒より長くする。
 readonly KN_CLAUDE_AUDIT_TIMEOUT_SECONDS=1800
 
-readonly KN_AUDIT_APPROVAL_WAIT_MINUTES=30
-readonly KN_SECONDS_PER_MINUTE=60
-# 同時に走る監査で先に書かれた記録が、残りの監査とユーザーの承認を待つ間に古くならないようにするため、記録を有効とみなす時間 (分) は Claude の監査の制限時間と許可を待つ時間の合計にする。
-readonly KN_AUDIT_RECORD_TTL_MINUTES=$(( KN_CLAUDE_AUDIT_TIMEOUT_SECONDS / KN_SECONDS_PER_MINUTE + KN_AUDIT_APPROVAL_WAIT_MINUTES ))
-
 readonly KN_AUDIT_RECORDS_MISSING=1
 readonly KN_AUDIT_RECORDS_UNREADABLE=2
 
@@ -221,8 +216,6 @@ kn_record_audit_pass() {
   tree=$(kn_write_staged_tree) || return 1
   record_path=$(kn_build_audit_record_path "$tree") || return 1
   mkdir -p "$(dirname "$record_path")" || return 1
-  # コミットされなかった記録が溜まり続けるのを防ぐため、有効期限を過ぎた記録を消す。
-  find "$(dirname "$record_path")" -type f -mmin "+${KN_AUDIT_RECORD_TTL_MINUTES}" -delete || return 1
   : > "$record_path"
   [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$record_path"
 }
@@ -233,7 +226,7 @@ kn_consume_audit_records() {
   local approval_refs=()
   tree=$(kn_write_staged_tree) || return "$KN_AUDIT_RECORDS_UNREADABLE"
   record_path=$(kn_build_audit_record_path "$tree") || return "$KN_AUDIT_RECORDS_UNREADABLE"
-  [ -n "$(find "$record_path" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ] || return "$KN_AUDIT_RECORDS_MISSING"
+  [ -f "$record_path" ] || return "$KN_AUDIT_RECORDS_MISSING"
   # 記録の内容を承認の参照として扱うため、参照の形式の行だけを読む。
   while IFS= read -r approval_ref; do
     approval_refs+=("$approval_ref")
@@ -265,14 +258,12 @@ kn_build_approval_ref() {
 
 # 指定した承認の参照の指摘が、有効な承認を受けているなら 0 を返す。
 kn_is_finding_approved() {
-  [ -n "$(find "${KN_APPROVAL_DIR}/$1" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ]
+  [ -f "${KN_APPROVAL_DIR}/$1" ]
 }
 
 # 指定した承認の参照の指摘の承認を記録する。ユーザーの入力で動くフックだけが呼ぶ。
 kn_record_finding_approval() {
   mkdir -p "$(dirname "${KN_APPROVAL_DIR}/$1")" || return 1
-  # 使われなかった承認が溜まり続けるのを防ぐため、有効期限を過ぎた承認を消す。
-  find "$KN_APPROVAL_DIR" -type f -mmin "+${KN_AUDIT_RECORD_TTL_MINUTES}" -delete || return 1
   : > "${KN_APPROVAL_DIR}/$1"
 }
 
@@ -293,9 +284,9 @@ kn_build_pending_path() {
   printf '%s/%s' "$KN_PENDING_DIR" "$1"
 }
 
-# セッションの承認待ちの指摘の一覧が、有効期限内なら 0 を返す。引数は、セッションのキー。
-kn_is_pending_list_current() {
-  [ -n "$(find "$(kn_build_pending_path "$1")" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ]
+# セッションの承認待ちの指摘の一覧があれば 0 を返す。引数は、セッションのキー。
+kn_has_pending_list() {
+  [ -f "$(kn_build_pending_path "$1")" ]
 }
 
 # 一覧の確認と書き換え・削除の間に、別の監査が一覧を書き換えないようにするため、一覧のロックをファイルディスクリプタ 5 で持つ。ロックはプロセスの終了で外れるため、サブシェルの中で呼ぶ。
@@ -306,10 +297,10 @@ kn_lock_pending_findings() {
 }
 
 # セッションの承認待ちの指摘の一覧を、今のワークツリーと別のワークツリーが持っていれば、その場所を返す。持つワークツリーが無ければ何も返さない。一覧が読めなければ 1 を返す。
-# 一覧は、有効期限が過ぎるか持つワークツリーが削除されるまで、書いたワークツリーが持つ。引数は、セッションのキー。コミット先のリポジトリの中で呼ぶ。
+# 引数は、セッションのキー。コミット先のリポジトリの中で呼ぶ。
 kn_find_pending_holder() {
   local pending_path git_dir holder_git_dir
-  kn_is_pending_list_current "$1" || return 0
+  kn_has_pending_list "$1" || return 0
   pending_path=$(kn_build_pending_path "$1")
   git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
   holder_git_dir=$(jq -er '.git_dir' "$pending_path") || return 1

@@ -29,7 +29,7 @@ set +f
 
 session_key=$(kn_build_session_key "$input") || fail '入力の JSON に会話の ID (session_id) が無いため、承認を記録できない。'
 pending_path=$(kn_build_pending_path "$session_key")
-kn_is_pending_list_current "$session_key" \
+kn_has_pending_list "$session_key" \
   || fail '承認を待っている指摘がありません。コミットをやり直して、監査の指摘を出してから入力してください。'
 pending=$(cat "$pending_path") || fail "承認待ちの指摘の一覧 (${pending_path}) を読めない。"
 

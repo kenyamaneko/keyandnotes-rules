@@ -1048,8 +1048,8 @@ if [ -n "$pending_holder" ]; then
   reason=$(
     printf '試行 %d/%d。確認が要る指摘 %d 件を検出 (全文: %s)。別のワークツリー (%s) の指摘がユーザーの承認を待っているため、このワークツリーの指摘は、まだ承認を受け付けません。次のとおりにしてください。\n' \
       "$commit_attempts" "$KN_MAX_COMMIT_ATTEMPTS" "$unapproved_count" "$KN_AUDIT_LOG_FILE" "$pending_holder"
-    printf -- '- このワークツリーの指摘は、まだ承認できないことを添えてユーザーに示す。承認の入力は頼まない。\n- 「%s」の入力は別のワークツリーの指摘の承認になると、ユーザーに伝える。\n- 別のワークツリーのコミットが通るか、その指摘を出してから %d 分たったあとに、このワークツリーをもう一度コミットする。それまで再コミットしない。\n\n' \
-      "$KN_APPROVAL_PHRASE" "$KN_AUDIT_RECORD_TTL_MINUTES"
+    printf -- '- このワークツリーの指摘は、まだ承認できないことを添えてユーザーに示す。承認の入力は頼まない。\n- 「%s」の入力は別のワークツリーの指摘の承認になると、ユーザーに伝える。\n- 別のワークツリーの監査が通るか、別のワークツリーが削除されたあとに、このワークツリーをもう一度コミットする。それまで再コミットしない。\n\n' \
+      "$KN_APPROVAL_PHRASE"
     printf '%s' "$pending_json" | format_finding_summary
     printf '\n'
     printf '%s' "$pending_json" | format_findings
