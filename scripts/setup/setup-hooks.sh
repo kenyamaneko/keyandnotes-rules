@@ -35,6 +35,7 @@ registered=$(jq \
     (.hooks // {})
     | map_values(map(.hooks |= map(select((.command // "") | startswith($dir) | not))) | map(select(.hooks | length > 0)))
     | with_entries(select(.value | length > 0)))
+  | .env.KN_AI_AGENT = "1"
   | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $release}]})
   | register("Stop"; {hooks: [{type: "command", command: $review}]})
   | register("MessageDisplay"; {hooks: [{type: "command", command: $hold}]})
