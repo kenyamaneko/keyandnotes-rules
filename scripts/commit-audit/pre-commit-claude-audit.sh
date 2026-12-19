@@ -245,7 +245,7 @@ HEADER
     cat <<COMMON
 - ほかの監査エージェントの担当に当たらない固有ルールと、上の一覧に無い監査エージェントの担当に当たる固有ルールの違反も返す
 - principles.md の「advisor の活用」は、作業する Claude に適用し、審査するあなたには適用しない
-- rules/ 配下と CLAUDE.md の変更は、ユーザーが指示して Claude が書き換えた変更を含み、diff から許可の有無を判定できない。ユーザーが監査を通せば許可したとみなせるため、禁止事項の「Claude が書き換えない」には、clarity を "interpretive"、neglect_risk を "low" にした指摘を返し、ユーザーに判断を求める。変更の内容がルールに沿っているかは、ほかの監査エージェントが審査する
+- rules/ 配下と CLAUDE.md・AGENTS.md の変更は、ユーザーが指示して Claude が書き換えた変更を含み、diff から許可の有無を判定できない。ユーザーが監査を通せば許可したとみなせるため、禁止事項の「Claude が書き換えない」には、clarity を "interpretive"、neglect_risk を "low" にした指摘を返し、ユーザーに判断を求める。変更の内容がルールに沿っているかは、ほかの監査エージェントが審査する
 COMMON
   fi
   cat <<CLASSIFY

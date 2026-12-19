@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# このリポジトリのフックを Claude Code の設定ファイル (既定は ~/.claude/settings.json) と Codex のフックの設定ファイルに登録し、パス指定付きのルールとスキルのリンクを Claude Code の設定ファイルと同じフォルダに作り、git のフックの置き場を設定する。
+# このリポジトリのフックを Claude Code の設定ファイル (既定は ~/.claude/settings.json) と Codex のフックの設定ファイルに登録し、パス指定付きのルールとスキルのリンクを Claude Code の設定ファイルと同じフォルダに作り、git のフックの置き場を設定し、共通ルールのリポジトリへのリンクと Codex の指示ファイルを作る。
 
 set -euo pipefail
 
@@ -8,9 +8,9 @@ readonly DEFAULT_SETTINGS_FILE="${HOME}/.claude/settings.json"
 # shellcheck source=../commit-audit/claude-audit-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../commit-audit/claude-audit-common.sh"
 
-# worktree から実行しても、worktree を消したときにフックが壊れないよう、登録するパスは本体のチェックアウトにする。
-git_common_dir="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)"
-scripts_dir="$(dirname "$git_common_dir")/scripts"
+# ワークツリーから実行しても、ワークツリーを消したときにフックが壊れないよう、登録するパスは本体のチェックアウトにする。
+main_checkout_dir="$(kn_main_checkout_root "$(dirname "${BASH_SOURCE[0]}")")"
+scripts_dir="${main_checkout_dir}/scripts"
 settings_file="${1:-$DEFAULT_SETTINGS_FILE}"
 
 mkdir -p "$(dirname "$settings_file")"
@@ -90,7 +90,7 @@ printf 'Codex の環境変数を設定した: %s\n' "$codex_config_file"
 
 # どのリポジトリの会話でも読み込まれるようにするため、パス指定付きのルールとスキルは利用者の設定のフォルダにリンクする。
 claude_dir="$(dirname "$settings_file")"
-rules_dir="$(dirname "$git_common_dir")/rules"
+rules_dir="${main_checkout_dir}/rules"
 rule_links_dir="${claude_dir}/rules/keyandnotes-rules"
 
 mkdir -p "$rule_links_dir" "${claude_dir}/skills"
@@ -118,3 +118,15 @@ printf 'スキルのリンクを作った: %s\n' "${claude_dir}/skills"
 # どのリポジトリの git commit にも、コミット前の監査を通ったかの確認を効かせるため、git のフックの置き場を全リポジトリ共通で指定する。
 git config --global core.hooksPath "${scripts_dir}/git-hooks"
 printf 'git のフックの置き場を登録した: %s\n' "${scripts_dir}/git-hooks"
+
+# Codex が、どのリポジトリやワークツリーからでも同じ場所で共通ルールを読めるようにする。
+rules_repo_link="${HOME}/.keyandnotes-rules"
+# 利用者の同じ名前のファイルやフォルダを壊さないため、リンクでないものがあるときは中止する。
+if [ -e "$rules_repo_link" ] && [ ! -L "$rules_repo_link" ]; then
+  printf '%s がリンクでないため、共通ルールのリポジトリへのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$rules_repo_link" >&2
+  exit 1
+fi
+ln -sfn "$main_checkout_dir" "$rules_repo_link"
+printf '共通ルールのリンクを作った: %s\n' "$rules_repo_link"
+
+"${scripts_dir}/setup/generate-codex-instructions.sh"

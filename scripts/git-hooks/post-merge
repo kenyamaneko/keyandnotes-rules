@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# 共通ルールのリポジトリの本体のチェックアウトに変更を取り込んだら、Codex の指示ファイルを生成し直す。
+# git のフックの置き場は全リポジトリ共通なので、ほかのリポジトリとワークツリーでは何もしない。
+
+set -uo pipefail
+
+SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+readonly SHARED_REPO_DIR
+
+merged_repo_dir="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ "$(cd "$merged_repo_dir" && pwd -P)" = "$SHARED_REPO_DIR" ] || exit 0
+
+"${SHARED_REPO_DIR}/scripts/setup/generate-codex-instructions.sh" && exit 0
+printf '⚠️  git post-merge: Codex の指示ファイルを生成し直せなかった。Codex は前の共通ルールで動く。原因を直して make setup-hooks を実行する。\n' >&2
+exit 1
