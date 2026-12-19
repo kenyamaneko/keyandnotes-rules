@@ -676,7 +676,7 @@ log_audit_statuses() {
   log_audit_line "$summary"
 }
 
-# 監査エージェントごとの記録の一覧 (JSON) を標準入力から受け取り、監査エージェント全体の指摘を、箇所ごとにまとめて返す。指摘の承認 ID は、この結果の内容から作る。
+# 監査エージェントごとの記録の一覧 (JSON) を標準入力から受け取り、監査エージェント全体の指摘を、箇所ごとにまとめて返す。指摘の ID は、承認待ちの指摘の番号と対応づけるための内部の値で、この結果の内容から作る。
 merge_audit_findings() {
   jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | select(.status == "done") | .name as $auditor | .result.findings[] | . + {auditor: $auditor}] | merge_findings | sort_by_neglect_risk'
 }
