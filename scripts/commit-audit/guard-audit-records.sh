@@ -32,9 +32,10 @@ esac
 # 記録の場所の名前、記録を書き換える関数の呼び出し、再開と承認のスクリプトに入力を渡す実行を、記録の操作とみなす。
 attempt_dir_name=$(basename "$KN_COMMIT_ATTEMPT_DIR")
 approval_dir_name=$(basename "$KN_APPROVAL_DIR")
+pending_dir_name=$(basename "$KN_PENDING_DIR")
 resume_grant_dir_name=$(basename "$KN_RESUME_GRANT_DIR")
 readonly RECORD_DIR_PATTERN="${KN_AUDIT_RECORD_DIR_NAME}([^-[:alnum:]_]|\$)"
-readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|write_commit_attempts|count_rejected_commit|bind_limited_attempts_to_session|resume_limited_attempts|resume_granted_attempts|issue_resume_grant|revoke_resume_grants)|kn_record_audit_pass|kn_record_finding_approval'
+readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|write_commit_attempts|count_rejected_commit|bind_limited_attempts_to_session|resume_limited_attempts|resume_granted_attempts|issue_resume_grant|revoke_resume_grants)|kn_record_audit_pass|kn_record_finding_approval|kn_write_pending_findings|kn_release_pending_findings'
 readonly PIPED_INPUT_SCRIPT_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*(resume-audit-on-input|record-finding-approval)\.sh'
 readonly REDIRECTED_INPUT_SCRIPT_PATTERN='(resume-audit-on-input|record-finding-approval)\.sh["'\'']?[[:space:]]*<'
 
@@ -49,6 +50,7 @@ target=$(printf '%s' "$input" | jq -er '
 grep -qE \
   -e "$attempt_dir_name" \
   -e "$approval_dir_name" \
+  -e "$pending_dir_name" \
   -e "$resume_grant_dir_name" \
   -e "$RECORD_DIR_PATTERN" \
   -e "$AUDITOR_STATE_FILE_NAME" \
@@ -57,4 +59,4 @@ grep -qE \
   -e "$REDIRECTED_INPUT_SCRIPT_PATTERN" <<< "$target" \
   || exit 0
 
-reject "コミット前の監査の記録を操作することはできません。監査の再開と指摘の承認には、ユーザーが AI ツールの入力欄に「${KN_AUDIT_RESUME_PHRASE}」か「${KN_APPROVAL_PHRASE}」に続けて承認 ID を入力することが要ります。"
+reject "コミット前の監査の記録を操作することはできません。監査の再開と指摘の承認には、ユーザーが AI ツールの入力欄に「${KN_AUDIT_RESUME_PHRASE}」と入力するか、「${KN_APPROVAL_PHRASE}」に続けて指摘の番号か「${KN_APPROVAL_ALL_WORD}」を入力することが要ります。"

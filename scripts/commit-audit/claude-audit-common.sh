@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # コミット前の監査のフック・監査を再開するフック・監査を再開するスクリプト・指摘を承認するフック・監査の記録の操作を拒否するフック・git のフック・フックを登録する setup-hooks.sh から読み込まれる。
-# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録・指摘の承認・コミットの試行の回数の読み書き・監査の再開の許可・上限に達したことのユーザーへの通知・ユーザーの入力の取り出し・ファイルのロック・監査ログへの追記・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
+# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録・指摘の承認・承認待ちの指摘の一覧・コミットの試行の回数の読み書き・監査の再開の許可・上限に達したことのユーザーへの通知・ユーザーの入力の取り出し・ファイルのロック・監査ログへの追記・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
 
 KN_SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly KN_SHARED_REPO_DIR
@@ -21,11 +21,18 @@ readonly KN_AUDIT_LOG_DIR="${HOME}/.claude/audit-logs"
 KN_AUDIT_LOG_FILE="${KN_AUDIT_LOG_DIR}/pre-commit-claude-audit-$(date '+%Y-%m-%d').log"
 readonly KN_AUDIT_LOG_FILE
 
-readonly KN_APPROVAL_PHRASE='コミット前監査の指摘を承認'
-# 承認は AI が書けないよう、ユーザーの入力で動くフックだけが書く。指摘の ID を使うため、承認はリポジトリの外の一か所に置く。
+readonly KN_APPROVAL_PHRASE='監査承認'
+readonly KN_APPROVAL_ALL_WORD='全件'
+# 承認は AI が書けないよう、ユーザーの入力で動くフックだけが書く。承認はセッションごとに分けて、リポジトリの外の一か所に置く。
 readonly KN_APPROVAL_DIR="${HOME}/.claude/kn-commit-audit-approvals"
 readonly KN_FINDING_ID_LENGTH=12
 readonly KN_FINDING_ID_PATTERN="[0-9a-f]{${KN_FINDING_ID_LENGTH}}"
+readonly KN_SESSION_KEY_LENGTH=16
+readonly KN_SESSION_KEY_PATTERN="[0-9a-f]{${KN_SESSION_KEY_LENGTH}}"
+# 監査の記録に書く承認の参照は、承認したセッションと指摘の ID を「/」でつないだ形にする。
+readonly KN_APPROVAL_REF_PATTERN="${KN_SESSION_KEY_PATTERN}/${KN_FINDING_ID_PATTERN}"
+# ユーザーが承認する指摘の番号は、セッションごとの承認待ちの指摘の一覧に振る。一覧は監査のフックが書き、承認のフックが読む。
+readonly KN_PENDING_DIR="${HOME}/.claude/kn-commit-audit-pending"
 
 readonly KN_COMMIT_HANDOFF_BAN='コミットは、今のセッションの AI ツールから実行します。ユーザーがコマンドを頼んだときを除き、監査を通せないときも、コミットのコマンドをユーザーに渡して実行を頼まないでください。'
 readonly KN_AUDIT_FAILURE_INSTRUCTION='表示した原因を解消してから、もう一度コミットしてください。同じ原因で続けて監査不能になったら、コミットを繰り返さず、ユーザーに報告してください。'
@@ -195,27 +202,24 @@ readonly KN_SECONDS_PER_MINUTE=60
 # 同時に走る監査で先に書かれた記録が、残りの監査とユーザーの承認を待つ間に古くならないようにするため、記録を有効とみなす時間 (分) は Claude の監査の制限時間と許可を待つ時間の合計にする。
 readonly KN_AUDIT_RECORD_TTL_MINUTES=$(( KN_CLAUDE_AUDIT_TIMEOUT_SECONDS / KN_SECONDS_PER_MINUTE + KN_AUDIT_APPROVAL_WAIT_MINUTES ))
 
-readonly KN_AUDIT_NAMES=(machine claude)
-
 readonly KN_AUDIT_RECORDS_MISSING=1
 readonly KN_AUDIT_RECORDS_UNREADABLE=2
 
 # ほかのワークツリーや別のコミットの上で通した監査の記録でコミットが通らないようにするため、記録はワークツリーごとに置き、名前に HEAD を含める。
 kn_build_audit_record_path() {
-  local audit_name="$1" tree="$2" git_dir head_commit
+  local tree="$1" git_dir head_commit
   git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
   # コミットが 1 つも無いリポジトリでは HEAD が取れないため、空文字にする。
   head_commit=$(git rev-parse --verify --quiet HEAD)
-  printf '%s/%s/%s-%s-%s' "$git_dir" "$KN_AUDIT_RECORD_DIR_NAME" "$audit_name" "$head_commit" "$tree"
+  printf '%s/%s/%s-%s' "$git_dir" "$KN_AUDIT_RECORD_DIR_NAME" "$head_commit" "$tree"
 }
 
-# 今の HEAD とステージされている内容を、監査がコミットを通したと記録する。コミット先のリポジトリの中で呼ぶ。引数は、監査の名前と、通した判定で使った承認の指摘の ID (なくてもよい)。
-# 承認は、コミットが通る git の pre-commit フックが消費するため、使った承認の ID を記録に書く。
+# 今の HEAD とステージされている内容を、監査がコミットを通したと記録する。コミット先のリポジトリの中で呼ぶ。引数は、通した判定で使った承認の参照 (kn_build_approval_ref の出力。なくてもよい)。
+# 承認は、コミットが通る git の pre-commit フックが消費するため、使った承認の参照を記録に書く。
 kn_record_audit_pass() {
-  local audit_name="$1" tree record_path
-  shift
+  local tree record_path
   tree=$(kn_write_staged_tree) || return 1
-  record_path=$(kn_build_audit_record_path "$audit_name" "$tree") || return 1
+  record_path=$(kn_build_audit_record_path "$tree") || return 1
   mkdir -p "$(dirname "$record_path")" || return 1
   # コミットされなかった記録が溜まり続けるのを防ぐため、有効期限を過ぎた記録を消す。
   find "$(dirname "$record_path")" -type f -mmin "+${KN_AUDIT_RECORD_TTL_MINUTES}" -delete || return 1
@@ -223,45 +227,168 @@ kn_record_audit_pass() {
   [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$record_path"
 }
 
-# 今の HEAD とステージされている内容について、すべての監査の記録が有効なら、記録と、記録に書かれた承認を消費して 0 を返す。1 つでも欠けていれば、何も消費せず KN_AUDIT_RECORDS_MISSING を返す。git の操作に失敗したときは KN_AUDIT_RECORDS_UNREADABLE を返す。コミット先のリポジトリの中で呼ぶ。
+# 今の HEAD とステージされている内容について、監査の記録が有効なら、記録と、記録に書かれた承認を消費して 0 を返す。記録が無ければ、何も消費せず KN_AUDIT_RECORDS_MISSING を返す。git の操作に失敗したときは KN_AUDIT_RECORDS_UNREADABLE を返す。コミット先のリポジトリの中で呼ぶ。
 kn_consume_audit_records() {
-  local tree audit_name record_path approval_id
-  local record_paths=()
-  local approval_ids=()
+  local tree record_path approval_ref
+  local approval_refs=()
   tree=$(kn_write_staged_tree) || return "$KN_AUDIT_RECORDS_UNREADABLE"
-  for audit_name in "${KN_AUDIT_NAMES[@]}"; do
-    record_path=$(kn_build_audit_record_path "$audit_name" "$tree") || return "$KN_AUDIT_RECORDS_UNREADABLE"
-    [ -n "$(find "$record_path" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ] || return "$KN_AUDIT_RECORDS_MISSING"
-    record_paths+=("$record_path")
-    # 記録の内容を承認の ID として扱うため、ID の形式の行だけを読む。
-    while IFS= read -r approval_id; do
-      approval_ids+=("$approval_id")
-    done < <(grep -E "^${KN_FINDING_ID_PATTERN}\$" "$record_path")
-  done
-  rm -f "${record_paths[@]}"
-  for approval_id in ${approval_ids[@]+"${approval_ids[@]}"}; do
-    rm -f "${KN_APPROVAL_DIR:?}/${approval_id}"
+  record_path=$(kn_build_audit_record_path "$tree") || return "$KN_AUDIT_RECORDS_UNREADABLE"
+  [ -n "$(find "$record_path" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ] || return "$KN_AUDIT_RECORDS_MISSING"
+  # 記録の内容を承認の参照として扱うため、参照の形式の行だけを読む。
+  while IFS= read -r approval_ref; do
+    approval_refs+=("$approval_ref")
+  done < <(grep -E "^${KN_APPROVAL_REF_PATTERN}\$" "$record_path")
+  rm -f "$record_path"
+  for approval_ref in ${approval_refs[@]+"${approval_refs[@]}"}; do
+    rm -f "${KN_APPROVAL_DIR:?}/${approval_ref}"
   done
 }
 
-# 指摘を承認するときの ID を返す。ステージ内容が変わると ID が変わるため、承認は承認したステージ内容のコミットにしか使えない。引数は、ステージ内容のツリーの ID と、指摘の内容。コミット先のリポジトリの中で呼ぶ。
+# 指摘の ID を返す。ステージ内容が変わると ID が変わるため、承認は承認したステージ内容のコミットにしか使えない。ユーザーには見せず、承認待ちの指摘の番号と対応づけるために使う。引数は、ステージ内容のツリーの ID と、指摘の内容。コミット先のリポジトリの中で呼ぶ。
 kn_build_finding_id() {
   local tree="$1" finding="$2" git_dir
   git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
   printf '%s\0%s\0%s' "$git_dir" "$tree" "$finding" | shasum -a 256 | cut -c "1-${KN_FINDING_ID_LENGTH}"
 }
 
-# 指定した ID の指摘が、有効な承認を受けているなら 0 を返す。
+# 承認をセッションごとに分けるため、フックの入力 (JSON。Claude Code と Codex は、どちらも会話の ID を渡す) から、承認の置き場の名前にするキーを返す。引数は、フックの入力 (JSON)。
+kn_build_session_key() {
+  local session_id
+  session_id=$(printf '%s' "$1" | kn_read_session_id) || return 1
+  printf '%s' "$session_id" | shasum -a 256 | cut -c "1-${KN_SESSION_KEY_LENGTH}"
+}
+
+# 指摘の承認の参照を返す。引数は、セッションのキーと、指摘の ID。
+kn_build_approval_ref() {
+  printf '%s/%s' "$1" "$2"
+}
+
+# 指定した承認の参照の指摘が、有効な承認を受けているなら 0 を返す。
 kn_is_finding_approved() {
   [ -n "$(find "${KN_APPROVAL_DIR}/$1" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ]
 }
 
-# 指定した ID の指摘の承認を記録する。ユーザーの入力で動くフックだけが呼ぶ。
+# 指定した承認の参照の指摘の承認を記録する。ユーザーの入力で動くフックだけが呼ぶ。
 kn_record_finding_approval() {
-  mkdir -p "$KN_APPROVAL_DIR" || return 1
+  mkdir -p "$(dirname "${KN_APPROVAL_DIR}/$1")" || return 1
   # 使われなかった承認が溜まり続けるのを防ぐため、有効期限を過ぎた承認を消す。
   find "$KN_APPROVAL_DIR" -type f -mmin "+${KN_AUDIT_RECORD_TTL_MINUTES}" -delete || return 1
   : > "${KN_APPROVAL_DIR}/$1"
+}
+
+# 指摘が承認済みかを判定し、「approved 承認の参照」か「pending 指摘の ID」の 1 行を返す。引数は、セッションのキー・ステージ内容のツリーの ID・指摘の内容。コミット先のリポジトリの中で呼ぶ。
+kn_resolve_finding_approval() {
+  local finding_id approval_ref
+  finding_id=$(kn_build_finding_id "$2" "$3") || return 1
+  approval_ref=$(kn_build_approval_ref "$1" "$finding_id")
+  if kn_is_finding_approved "$approval_ref"; then
+    printf 'approved %s' "$approval_ref"
+  else
+    printf 'pending %s' "$finding_id"
+  fi
+}
+
+# セッションの承認待ちの指摘の一覧のファイルの場所を返す。引数は、セッションのキー。
+kn_build_pending_path() {
+  printf '%s/%s' "$KN_PENDING_DIR" "$1"
+}
+
+# セッションの承認待ちの指摘の一覧が、有効期限内なら 0 を返す。引数は、セッションのキー。
+kn_is_pending_list_current() {
+  [ -n "$(find "$(kn_build_pending_path "$1")" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ]
+}
+
+# 一覧の確認と書き換え・削除の間に、別の監査が一覧を書き換えないようにするため、一覧のロックをファイルディスクリプタ 5 で持つ。ロックはプロセスの終了で外れるため、サブシェルの中で呼ぶ。
+kn_lock_pending_findings() {
+  mkdir -p "$KN_PENDING_DIR" || return 1
+  exec 5> "${KN_PENDING_DIR}.lock" || return 1
+  kn_lock_fd 5 wait
+}
+
+# セッションの承認待ちの指摘の一覧を、今のワークツリーと別のワークツリーが持っていれば、その場所を返す。持つワークツリーが無ければ何も返さない。一覧が読めなければ 1 を返す。
+# 一覧は、有効期限が過ぎるか持つワークツリーが削除されるまで、書いたワークツリーが持つ。引数は、セッションのキー。コミット先のリポジトリの中で呼ぶ。
+kn_find_pending_holder() {
+  local pending_path git_dir holder_git_dir
+  kn_is_pending_list_current "$1" || return 0
+  pending_path=$(kn_build_pending_path "$1")
+  git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
+  holder_git_dir=$(jq -er '.git_dir' "$pending_path") || return 1
+  # 削除されたワークツリーの指摘は承認してコミットできないため、持つワークツリーとみなさない。
+  [ "$holder_git_dir" != "$git_dir" ] && [ -d "$holder_git_dir" ] || return 0
+  jq -er '.worktree' "$pending_path"
+}
+
+# ユーザーの承認を待つ指摘に 1 からの番号を振り、セッションの承認待ちの指摘の一覧を書き換える。前の一覧の番号は残さない。
+# 引数は、セッションのキー・HEAD・ステージ内容のツリーの ID・指摘の一覧 (指摘の ID と 1 行の説明を並べた JSON)。コミット先のリポジトリの中で呼ぶ。
+kn_write_pending_findings() {
+  local session_key="$1" head_commit="$2" tree="$3" entries="$4" git_dir worktree writing_path
+  git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
+  worktree=$(git rev-parse --show-toplevel) || return 1
+  mkdir -p "$KN_PENDING_DIR" || return 1
+  # 承認を記録するフックが書きかけの一覧を読まないようにするため、別のファイルに書いてから置き換える。
+  writing_path=$(mktemp "${KN_PENDING_DIR}/writing-XXXXXX") || return 1
+  jq -nc --arg git_dir "$git_dir" --arg worktree "$worktree" --arg head "$head_commit" --arg tree "$tree" --argjson entries "$entries" \
+    '{git_dir: $git_dir, worktree: $worktree, head: $head, tree: $tree, entries: ($entries | to_entries | map(.value + {number: (.key + 1)}))}' \
+    > "$writing_path" && mv "$writing_path" "$(kn_build_pending_path "$session_key")"
+}
+
+# 監査が通ったワークツリーの承認待ちの指摘の一覧を消し、ほかのワークツリーが一覧を書けるようにする。引数は、セッションのキー。コミット先のリポジトリの中で呼ぶ。
+kn_release_pending_findings() (
+  git_dir=$(git rev-parse --path-format=absolute --git-dir) || exit 1
+  pending_path=$(kn_build_pending_path "$1")
+  [ -e "$pending_path" ] || exit 0
+  kn_lock_pending_findings || exit 1
+  holder_git_dir=$(jq -er '.git_dir' "$pending_path") || exit 1
+  [ "$holder_git_dir" != "$git_dir" ] || rm -f "$pending_path"
+)
+
+# セッションの承認待ちの指摘を、番号と 1 行の説明で 1 行ずつ返す。引数は、セッションのキー。
+kn_format_pending_findings() {
+  jq -r '.entries[] | "- [指摘 \(.number)] \(.summary)"' "$(kn_build_pending_path "$1")"
+}
+
+# ユーザーが承認の言葉に続けて入力した語を、承認する指摘の番号に直す。承認する番号を 1 行に 1 つ返して 0 を返す。承認として扱えない入力は、理由を返して 1 を返す。引数は、承認待ちの指摘の件数と、入力した語。
+# 全件か番号のどちらか一つだけを受け付け、承認の対象が一つに決まらない入力は、何も承認しない。
+kn_parse_approval_selection() {
+  local total="$1" word number
+  shift
+  local numbers=()
+  if [ "$#" -eq 0 ]; then
+    printf '承認する指摘の番号がありません。'
+    return 1
+  fi
+  if [ "$total" -eq 0 ]; then
+    printf '承認を待っている指摘がありません。'
+    return 1
+  fi
+  for word in "$@"; do
+    if [ "$word" = "$KN_APPROVAL_ALL_WORD" ]; then
+      if [ "$#" -ne 1 ]; then
+        printf '「%s」は、番号と一緒には指定できません。' "$KN_APPROVAL_ALL_WORD"
+        return 1
+      fi
+      seq 1 "$total"
+      return 0
+    fi
+    # 大きすぎる数は数の比較がエラーになって承認の番号として通るため、先に桁数で拒否する。
+    if ! [[ "$word" =~ ^[1-9][0-9]*$ ]] || [ "${#word}" -gt "${#total}" ] || [ "$word" -gt "$total" ]; then
+      printf '「%s」は、承認待ちの指摘の番号 (1 から %d) ではありません。' "$word" "$total"
+      return 1
+    fi
+    for number in ${numbers[@]+"${numbers[@]}"}; do
+      if [ "$number" = "$word" ]; then
+        printf '番号「%s」が重なっています。' "$word"
+        return 1
+      fi
+    done
+    numbers+=("$word")
+  done
+  printf '%s\n' "${numbers[@]}"
+}
+
+# ユーザーの承認を求める AI への指示を返す。引数は、承認待ちの指摘の件数。
+kn_describe_approval_request() {
+  printf '承認待ちの指摘は %d 件です。次のとおりにしてください。\n- 指摘を、下の番号のまま、すべてユーザーに示す。各指摘は、対象箇所・指摘内容・指摘の理由・AI の見解と推奨する対応を、簡潔に示す。該当コード・規約の原文・設計上の論点は、ユーザーが求めたときだけ示す。\n- 承認する指摘は、ユーザーが AI ツールの入力欄に「%s 1 2」(番号を空白で区切る) か「%s %s」と入力して選ぶと伝える。AI が承認を記録することはできない。\n- 承認が済むまで再コミットしない。' "$1" "$KN_APPROVAL_PHRASE" "$KN_APPROVAL_PHRASE" "$KN_APPROVAL_ALL_WORD"
 }
 
 kn_build_attempt_count_path() {
@@ -311,23 +438,21 @@ kn_read_counted_findings() {
 }
 
 # ルール違反で拒否するコミットを回数に数え、数えたあとの回数を返す。引数は、Bash の呼び出しの ID、審査した HEAD、ステージ内容のツリー、会話の ID、指摘の 1 行の説明 (改行区切り)。コミット先のリポジトリの中で呼ぶ。
-# 監査エージェントと機械の監査の指摘が重なる呼び出しと、保存した監査の結果を再利用する再コミットを重ねて数えないように、同じ HEAD とステージ内容は 1 回だけ数える。
+# 保存した監査の結果を再利用する再コミットを重ねて数えないように、同じ HEAD とステージ内容は 1 回だけ数える。
 kn_count_rejected_commit() (
   call_id="$1" content="$2-$3" session_id="$4" findings="$5"
   kn_lock_commit_attempts || exit 1
   record=$(kn_read_commit_attempts) || exit 1
   read -r count counted_content counted_call_id <<< "$record"
-  if [ "$content" = "$counted_content" ]; then
-    # 機械の監査と Claude の監査の指摘を両方残すため、同じ内容の指摘は書き足す。
-    previous_findings=$(kn_read_counted_findings) || exit 1
-    findings=$(printf '%s\n%s\n' "$previous_findings" "$findings" | awk 'NF && !seen[$0]++') || exit 1
-  elif [ "$count" -lt "$KN_MAX_COMMIT_ATTEMPTS" ]; then
-    count=$(( count + 1 ))
-    counted_content="$content"
-    counted_call_id="$call_id"
-  else
-    # 上限に達した時点の記録を残すため、上限からは数えた内容を書き換えない。
-    findings=$(kn_read_counted_findings) || exit 1
+  if [ "$content" != "$counted_content" ]; then
+    if [ "$count" -lt "$KN_MAX_COMMIT_ATTEMPTS" ]; then
+      count=$(( count + 1 ))
+      counted_content="$content"
+      counted_call_id="$call_id"
+    else
+      # 上限に達した時点の記録を残すため、上限からは数えた内容を書き換えない。
+      findings=$(kn_read_counted_findings) || exit 1
+    fi
   fi
   # 監査の再開を、最後に拒否された会話からできるようにするため、会話の ID は拒否のたびに書き換える。
   kn_write_commit_attempts "$count" "$counted_content" "$counted_call_id" "$session_id" "$findings" || exit 1
