@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ステージした差分を別プロセスの Claude に共通ルールとコミット先リポジトリのルールで審査させ、ルール違反があればコミットを止める。監査は観点ごとの監査エージェントに分け、監査エージェントと監査担当ルールの対応は auditor-rules.json の監査担当ルール対応表に定める。全リポジトリの設定を audit-repos.yaml に集約し、コミット先のリポジトリはコミットするディレクトリから求める。コミットが作られるまでの再審査は、前に審査した Claude の会話を続け、前回からの変更を審査させる。監査の Claude は並列に動かし、差分が監査エージェントの監査予算を超えるときは分割する。同時に動かす数の上限は、このマシンのすべてのコミットを合わせた数にかける。監査の Claude が 1 つ終わるごとに結果を記録し、打ち切られたあとの再審査は、審査していないファイルも審査させる。コミットが作られないまま試した回数が上限に達したら、ユーザーが解除するまでコミットを止める。
+# ステージした差分を、観点ごとの監査エージェント (別プロセスの Claude) に共通ルールとコミット先リポジトリのルールで審査させ、ルール違反があればコミットを止める。
 
 set -uo pipefail
 
@@ -27,7 +27,10 @@ readonly CATCH_ALL_AUDITOR_ID="common"
 
 # 残る監査の Claude の会話がコミット先のリポジトリの会話の一覧に混ざらないようにするため、監査の Claude は専用の作業ディレクトリで動かす。
 readonly AUDITOR_WORK_DIR="${HOME}/.claude/kn-commit-audit-sessions"
-readonly AUDITOR_STATE_FILE_NAME="kn-commit-audit-auditor-state.json"
+readonly AUDITOR_STATE_FILE_NAME="kn-commit-audit-unit-state.json"
+# claude コマンドが、続ける会話が無いときに標準エラーに出す文言。
+readonly SESSION_NOT_FOUND_MESSAGE="No conversation found with session ID"
+readonly SESSION_NOT_FOUND_STATUS=3
 readonly DEFAULT_MAX_PARALLEL_AUDITS=10
 readonly AUDIT_LOCK_FILE_NAME="kn-commit-audit-run.lock"
 
@@ -41,6 +44,7 @@ readonly AUDITOR_RESULT_MAX_BYTES=500
 SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly SHARED_REPO_DIR
 readonly BASE_RULES="${SHARED_REPO_DIR}/rules"
+readonly AUDIT_SCRIPT="${SHARED_REPO_DIR}/scripts/commit-audit/pre-commit-claude-audit.sh"
 readonly AUDITOR_PLAN_SCRIPT_PATH="scripts/commit-audit/plan_auditor_rules.py"
 readonly AUDITOR_MAP_PATH="scripts/commit-audit/auditor-rules.json"
 readonly AUDITOR_PLAN_SCRIPT="${SHARED_REPO_DIR}/${AUDITOR_PLAN_SCRIPT_PATH}"
@@ -69,7 +73,13 @@ readonly FINDING_JQ_DEFINITIONS='def is_autofix: .clarity == "obvious";
 def clarity_label: if .clarity == "obvious" then "🔴明白なルール違反" else "🟡解釈次第" end;
 def neglect_risk_label: if .neglect_risk == "low" then "🟢低い" else "🔴高い" end;
 def sort_by_neglect_risk: sort_by(if .neglect_risk == "low" then 1 else 0 end);
-def kind_label: if is_autofix then "自律修正" else "要確認" end;'
+def kind_label: if is_autofix then "自律修正" else "要確認" end;
+def merge_findings: group_by([.file, .line, .clarity]) | map({
+  file: .[0].file,
+  line: .[0].line,
+  clarity: .[0].clarity,
+  neglect_risk: (if any(.[]; .neglect_risk == "high") then "high" else "low" end),
+  bases: (map({auditor, rule, evidence, why}) | unique)});'
 readonly AUDIT_LOG_ENTRY_FORMAT="${FINDING_JQ_DEFINITIONS}"'
 {allow: "指摘なし (allow)", allow_no_diff: "監査する差分なし (allow)", deny: "自律修正してから再 commit (deny)", ask: "確認が必要 (ask)"} as $decision_labels
 | sort_by(if is_autofix then 0 else 1 end) as $items
@@ -86,13 +96,14 @@ readonly AUDIT_LOG_ENTRY_FORMAT="${FINDING_JQ_DEFINITIONS}"'
   ] + [
     $items | to_entries[] | .key as $index | .value
     | "[指摘 \($index + 1)/\($total)] \(kind_label)\n"
-      + "  監査エージェント:       \(.auditor)\n"
       + "  ファイル:     \(.file) の \(.line) 行目\n"
-      + "  違反したルール: \(.rule)\n"
       + "  違反の明白度: \(clarity_label)\n"
       + "  放置のリスク: \(neglect_risk_label)\n"
-      + "  該当箇所:     \(.evidence | gsub("\n"; "\n" + $detail_indent))\n"
-      + "  理由:         \(.why)\n"
+      + ([.bases[]
+          | "  監査エージェント:       \(.auditor)\n"
+            + "  違反したルール: \(.rule)\n"
+            + "  該当箇所:     \(.evidence | gsub("\n"; "\n" + $detail_indent))\n"
+            + "  理由:         \(.why)\n"] | join(""))
   ] + [$bottom_bar]
 | join("\n")'
 
@@ -181,9 +192,9 @@ reject_staging_with_commit() {
   [ -z "$staging_message" ] || reject_command "$staging_message"
 }
 
-# 監査エージェントの一覧・担当のルール・ルールの扱いを含むプロンプトを作る。引数は、渡す差分と、差分を渡すファイル名 (改行区切り)。
-build_prompt() {
-  local diff="$1" diff_files="$2"
+# 監査エージェントの一覧・担当のルール・ルールの扱いを含む、差分より前のプロンプトを作る。引数は、差分を渡すファイル名 (改行区切り)。
+build_prompt_preamble() {
+  local diff_files="$1"
   cat <<HEADER
 あなたは ${repo_name} リポジトリのコミット前の監査の「${auditor_name}」の監査エージェントです。
 別の Claude が書いた staged diff を、以下のルールに照らしてレビューしてください。
@@ -238,7 +249,21 @@ CLASSIFY
 
   printf '\n\n# コミット対象のすべてのファイル\n%s\n' "$staged_names_list"
   printf '\n# この監査で差分を渡すファイル\n%s\n' "$diff_files"
+}
+
+# 新しい監査に渡すプロンプトを作る。引数は、渡す差分と、差分を渡すファイル名 (改行区切り)。
+build_prompt() {
+  local diff="$1" diff_files="$2"
+  build_prompt_preamble "$diff_files"
   printf '\n# 対象 staged diff\n\n```diff\n%s\n```\n\n# 出力\n指定スキーマの JSON のみを返してください。\n' "$diff"
+}
+
+# 前の監査の会話を続けられないときに、新しい監査に渡すプロンプトを作る。引数は、前回の指摘 (JSON)・前回からの差分・担当ファイル・直前のコミットから変わっている箇所。
+build_rereview_prompt() {
+  local previous_findings="$1" delta="$2" assigned_files="$3" changed_lines="$4"
+  build_prompt_preamble "$(printf '%s\n' "$assigned_files" | sed 's/^/- /')"
+  printf '\n# 前回の指摘\n\n前の監査の会話を続けられないため、新しい会話で再審査します。このあとの「前回までの指摘」は次のとおりです。\n\n```json\n%s\n```\n\n' "$previous_findings"
+  build_re_audit_prompt "$delta" "$assigned_files" "$changed_lines"
 }
 
 build_re_audit_prompt() {
@@ -269,7 +294,7 @@ list_lines_changed_from_head() {
   done <<< "$1"
 }
 
-# プロンプトを監査の Claude に渡し、会話の ID と指摘を JSON で返す。会話の ID を渡すと、その会話を続ける。失敗したら、理由を返して 1 を返す。
+# プロンプトを監査の Claude に渡し、会話の ID と指摘を JSON で返す。会話の ID を渡すと、その会話を続ける。続ける会話が無ければ SESSION_NOT_FOUND_STATUS を返し、ほかの失敗は、理由を返して 1 を返す。
 run_auditor() {
   local prompt="$1" resume_id="$2" job_dir="$3" out auditor_pid exit_code findings_type restart_hint=""
   local resume_args=()
@@ -298,6 +323,9 @@ run_auditor() {
   done
   wait "$auditor_pid"
   exit_code=$?
+  if [ "$exit_code" -ne 0 ] && [ -n "$resume_id" ] && grep -qF "$SESSION_NOT_FOUND_MESSAGE" "${job_dir}/stderr"; then
+    return "$SESSION_NOT_FOUND_STATUS"
+  fi
   if [ "$exit_code" -ne 0 ]; then
     printf 'Claude auditor 起動に失敗 (exit %s)。%s%s' "$exit_code" "$(head -n "$ERROR_OUTPUT_MAX_LINES" "${job_dir}/stderr" 2>/dev/null)" "$restart_hint"
     return 1
@@ -329,51 +357,73 @@ log_audit_line() {
   printf '# %s 対象リポジトリ: %s / 実行 %s / %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$repo_name" "$$" "$1" >> "$AUDIT_LOG_FILE"
 }
 
-# 監査の結果を記録に書き足す。引数は、担当の記録と、続けた会話の ID (新しい監査なら空)。
-save_audit_result() {
-  local entry="$1" resumed_id="$2" writing_file="${state_file}.writing"
+# 審査の記録の 1 件を書き換える。引数は、記録の番号と、上書きする項目 (JSON)。
+update_audit_record() {
+  local record_index="$1" update="$2" writing_file="${state_file}.writing"
   # 並列の監査が互いの結果を消さないようにするため、記録を読んでから置き換えるまでロックする。
   exec 8> "${state_file}.lock" || return 1
   kn_lock_fd 8 wait || return 1
-  jq -c --argjson entry "$entry" --arg resumed "$resumed_id" '
-    if $resumed == "" then .auditors += [$entry]
-    else .auditors |= map(if .session_id == $resumed then $entry else . end) end' "$state_file" > "$writing_file" \
+  jq -c --argjson index "$record_index" --argjson update "$update" '.auditors[$index] |= (del(.error) + $update)' "$state_file" > "$writing_file" \
     && mv "$writing_file" "$state_file" || return 1
   exec 8>&-
-}
-
-# 実行枠を取って監査の Claude を 1 つ動かし、結果と所要時間を記録する。別のプロセスで呼ぶ。失敗したら、理由を出力して 1 で終わる。
-run_audit_job() {
-  local label="$1" prompt="$2" resume_id="$3" entry="$4" job_dir="$5"
-  local queued_at="$SECONDS" started_at finished_at result status=0 usage_summary=""
-  kn_acquire_audit_slot "$max_parallel_audits" "$$" || { printf '監査の実行枠 (%s) を取れない。' "$KN_AUDIT_SLOT_DIR"; exit 1; }
-  started_at="$SECONDS"
-  result=$(run_auditor "$prompt" "$resume_id" "$job_dir") || status=1
-  finished_at="$SECONDS"
-  if [ "$status" -eq 0 ]; then
-    usage_summary=$(printf '%s' "$result" | jq -r '" / 入力 \(.usage.input_tokens) トークン (うちキャッシュの読み込み \(.usage.cache_read_input_tokens)) / 出力 \(.usage.output_tokens) トークン (うち思考 \(.usage.thinking_tokens // "不明")) / 指摘 \(.findings | length) 件"')
-    entry=$(printf '%s' "$entry" | jq -c --argjson result "$result" '. + ($result | del(.usage))') \
-      && save_audit_result "$entry" "$resume_id" \
-      || { status=1; result="審査の記録 (${state_file}) を書けない。"; }
-  fi
-  log_audit_line "${label}: 待機 $(( started_at - queued_at )) 秒 / 監査 $(( finished_at - started_at )) 秒 / 合計 $(( finished_at - queued_at )) 秒 / $([ "$status" -eq 0 ] && printf '完了' || printf '失敗')${usage_summary} / 監査担当ルール: $(printf '%s' "$entry" | jq -r '.assigned | join(", ")')" \
-    || { status=1; result="監査ログ (${AUDIT_LOG_FILE}) を書けない。"; }
-  [ "$status" -eq 0 ] || printf '%s' "$result"
-  exit "$status"
 }
 
 job_labels=()
 job_prompts=()
 job_resume_ids=()
-job_entries=()
+job_record_indexes=()
+job_results=()
+job_fallback_prompts=()
+job_fallback_sent_bytes=()
 job_pids=()
 
-# 並列に動かす監査を 1 つ加える。引数は、プロンプト・続ける会話の ID (新しい監査なら空)・担当の記録。
+# 実行枠を取って監査の Claude を 1 つ動かし、結果と所要時間を記録する。別のプロセスで呼ぶ。引数は、ログの見出し・監査の番号・作業ディレクトリ。失敗したら、理由を出力して 1 で終わる。
+run_audit_job() {
+  local label="$1" job="$2" job_dir="$3"
+  local queued_at="$SECONDS" started_at finished_at result status=0 usage_summary="" update record_index="${job_record_indexes[$2]}"
+  local saved_result="${job_results[$2]}"
+  kn_acquire_audit_slot "$max_parallel_audits" "$$" || { printf '監査の実行枠 (%s) を取れない。' "$KN_AUDIT_SLOT_DIR"; exit 1; }
+  started_at="$SECONDS"
+  result=$(run_auditor "${job_prompts[job]}" "${job_resume_ids[job]}" "$job_dir")
+  status=$?
+  if [ "$status" -eq "$SESSION_NOT_FOUND_STATUS" ]; then
+    log_audit_line "${label}: 前の会話 (${job_resume_ids[job]}) が無いため、新しい会話で審査する" \
+      || { printf '監査ログ (%s) を書けない。' "$AUDIT_LOG_FILE"; exit 1; }
+    saved_result=$(printf '%s' "$saved_result" | jq -c --argjson sent_bytes "${job_fallback_sent_bytes[job]}" '.sent_bytes = $sent_bytes') || exit 1
+    result=$(run_auditor "${job_fallback_prompts[job]}" "" "$job_dir")
+    status=$?
+  fi
+  finished_at="$SECONDS"
+  if [ "$status" -eq 0 ]; then
+    usage_summary=$(printf '%s' "$result" | jq -r '" / 入力 \(.usage.input_tokens) トークン (うちキャッシュの読み込み \(.usage.cache_read_input_tokens)) / 出力 \(.usage.output_tokens) トークン (うち思考 \(.usage.thinking_tokens // "不明")) / 指摘 \(.findings | length) 件"')
+    update=$(jq -nc --argjson saved "$saved_result" --argjson result "$result" '{status: "done", result: ($saved + ($result | del(.usage)))}')
+  else
+    status=1
+    update=$(jq -nc --arg error "$result" '{status: "failed", error: $error}')
+  fi
+  update_audit_record "$record_index" "$update" || { status=1; result="審査の記録 (${state_file}) を書けない。"; }
+  log_audit_line "${label}: 待機 $(( started_at - queued_at )) 秒 / 監査 $(( finished_at - started_at )) 秒 / 合計 $(( finished_at - queued_at )) 秒 / $([ "$status" -eq 0 ] && printf '完了' || printf '失敗')${usage_summary} / 監査担当ルール: $(printf '%s' "$planned_records" | jq -r --argjson index "$record_index" '.[$index].assigned | join(", ")')" \
+    || { status=1; result="監査ログ (${AUDIT_LOG_FILE}) を書けない。"; }
+  [ "$status" -eq 0 ] || printf '%s' "$result"
+  exit "$status"
+}
+
+# 今回の審査の記録に 1 件を加える。引数は、記録 (JSON)。
+add_audit_record() {
+  planned_records=$(jq -nc --argjson records "$planned_records" --argjson added "$1" '$records + [$added]') \
+    || fail_closed '審査の記録を組み立てられない。'
+}
+
+# 記録を 1 件加え、その監査を並列に動かす監査に加える。引数は、記録・プロンプト・続ける会話の ID (新しい監査なら空)・会話に渡す内容の合計の大きさ・会話を続けられないときのプロンプトとその大きさ。
 add_audit_job() {
+  job_record_indexes+=("$(printf '%s' "$planned_records" | jq 'length')")
+  add_audit_record "$1"
   job_labels+=("$auditor_name")
-  job_prompts+=("$1")
-  job_resume_ids+=("$2")
-  job_entries+=("$3")
+  job_prompts+=("$2")
+  job_resume_ids+=("$3")
+  job_results+=("$(jq -nc --arg tree "$staged_tree" --arg fingerprint "$fingerprint" --argjson sent_bytes "$4" '{tree: $tree, fingerprint: $fingerprint, sent_bytes: $sent_bytes}')")
+  job_fallback_prompts+=("${5:-}")
+  job_fallback_sent_bytes+=("${6:-0}")
 }
 
 # 加えた監査を並列に動かし、すべて終わるのを待つ。失敗した監査があっても、ほかの監査の結果を残すために最後まで待ってから、コミットを止める。
@@ -385,7 +435,7 @@ run_audit_jobs() {
     mkdir "$job_dir" || fail_closed '監査の作業ディレクトリを作れない。'
     # 監査の子孫のプロセスをまとめて終了できるようにするため、監査ごとに別のプロセスグループで動かす。プロセスグループの ID は、監査を動かすプロセスの ID になる。
     set -m
-    run_audit_job "監査 $(( index + 1 ))/${job_count} (${job_labels[index]})" "${job_prompts[index]}" "${job_resume_ids[index]}" "${job_entries[index]}" "$job_dir" < /dev/null > "${job_dir}/error" 2>&1 &
+    run_audit_job "監査 $(( index + 1 ))/${job_count} (${job_labels[index]})" "$index" "$job_dir" < /dev/null > "${job_dir}/error" 2>&1 &
     job_pids+=("$!")
     set +m
   done
@@ -405,11 +455,11 @@ run_audit_jobs() {
 # 現在のグループのファイルを担当する、新しい監査を加える。
 add_group_job() {
   [ "${#group_files[@]}" -eq 0 ] && return 0
-  local group_files_json entry
+  local group_files_json record
   group_files_json=$(printf '%s\n' "${group_files[@]}" | jq -R . | jq -sc .)
-  entry=$(printf '%s' "$auditor_plan" | jq -c --argjson files "$group_files_json" --argjson diff_bytes "$group_bytes" --arg tree "$staged_tree" \
-    '{auditor: .id, name, assigned, rules, files: $files, diff_bytes: $diff_bytes, tree: $tree}')
-  add_audit_job "$(build_prompt "$(kn_diff_staged_files "$DIFF_CONTEXT_LINES" "${group_files[@]}" 2>/dev/null)" "$(printf -- '- %s\n' "${group_files[@]}")")" "" "$entry"
+  record=$(printf '%s' "$auditor_plan" | jq -c --argjson files "$group_files_json" \
+    '{auditor: .id, name, assigned, files: $files, status: "pending", result: null}')
+  add_audit_job "$record" "$(build_prompt "$(kn_diff_staged_files "$DIFF_CONTEXT_LINES" "${group_files[@]}" 2>/dev/null)" "$(printf -- '- %s\n' "${group_files[@]}")")" "" "$group_bytes"
   group_files=()
   group_bytes=0
 }
@@ -448,62 +498,100 @@ diff_trees() {
   git diff -U"$DIFF_CONTEXT_LINES" -M "$1" "$2" -- . "${EXCLUDED_PATHSPECS[@]}" 2>"$err_file"
 }
 
-# 前回の審査のあとの変更を、前に審査した監査の Claude に審査させる準備をする。続きを審査させない監査の記録は、今のツリーを審査済みにする。
-# 引数は、前回の審査でステージしていた内容のツリー。担当済みのファイルの一覧を assigned_files_json に入れる。
-plan_re_audits() {
-  local previous_tree="$1" changed_names_json base_tree previously_staged_names_json delta delta_bytes added_json added_index=""
-  local index count auditor auditor_tree own_changed_json needs_re_audit total_bytes assigned_files changed_lines entry
-  local restart_hint="最初から審査し直すときは、${state_file} を削除してください。"
-  changed_names_json=$(list_changed_names_json "$previous_tree" "$staged_tree") \
-    || fail_closed "前回審査した内容との違いを取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null) ${restart_hint}"
-  # コミットが 1 つも無いリポジトリも再審査できるようにするため、HEAD が無いときは空のツリーと比べる。
-  base_tree="${head_commit:-$(git hash-object -t tree /dev/null)}"
-  previously_staged_names_json=$(list_changed_names_json "$base_tree" "$previous_tree") \
-    || fail_closed "前回ステージしていたファイルを取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null) ${restart_hint}"
-  delta=$(diff_trees "$previous_tree" "$staged_tree") \
-    || fail_closed "前回審査した内容からの変更を取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null) ${restart_hint}"
-  delta_bytes=$(printf '%s' "$delta" | wc -c | tr -d ' ')
-
-  # 同じコミットに向けた審査を同じ会話で続けるため、再試行で加えたファイルは、変更が監査予算に収まる前の監査の Claude の担当に加える。
-  # 打ち切られてまだ審査していないファイルは、全体を審査させるため、前の監査の Claude の担当に加えない。
-  # 渡す変更にファイルの全体が含まれるようにするため、加える先は前回の内容まで審査した監査の Claude にする。
-  added_json=$(printf '%s' "$auditors" | jq -c --argjson staged "$staged_names_json" --argjson changed "$changed_names_json" \
-    --argjson previously_staged "$previously_staged_names_json" '$staged - [.[].files[]] - $previously_staged | map(select(IN($changed[])))') \
-    || fail_closed "再試行で加えたファイルを求められない。${restart_hint}"
-  if [ "$added_json" != "[]" ]; then
-    added_index=$(printf '%s' "$auditors" | jq -r --arg previous "$previous_tree" --argjson delta_bytes "$delta_bytes" --argjson budget "$diff_budget" \
-      '[to_entries[] | select(.value.tree == $previous and .value.diff_bytes + $delta_bytes <= $budget)] | min_by(.value.diff_bytes) | .key // empty') \
-      || fail_closed "再試行で加えたファイルを auditor の担当に加えられない。${restart_hint}"
-  fi
-  assigned_files_json=$(printf '%s' "$auditors" | jq -c --argjson added "$added_json" --arg index "$added_index" \
-    '[.[].files[]] + (if $index == "" then [] else $added end)') \
-    || fail_closed "担当済みのファイルを求められない。${restart_hint}"
-
-  count=$(printf '%s' "$auditors" | jq 'length')
-  for (( index = 0; index < count; index++ )); do
-    auditor=$(printf '%s' "$auditors" | jq -c --argjson index "$index" '.[$index]')
-    [ "$index" = "$added_index" ] && auditor=$(printf '%s' "$auditor" | jq -c --argjson added "$added_json" '.files += $added')
-    auditor_tree=$(printf '%s' "$auditor" | jq -r '.tree')
-    own_changed_json=$(list_changed_names_json "$auditor_tree" "$staged_tree") \
-      || fail_closed "前回審査した内容との違いを取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null) ${restart_hint}"
-    needs_re_audit=$(printf '%s' "$auditor" | jq -r --argjson changed "$own_changed_json" \
-      '($changed | length > 0) and ((.findings | length > 0) or any(.files[]; IN($changed[])))') \
-      || fail_closed "前回の審査の記録から、続きを審査させる auditor を選べない。${restart_hint}"
-    if [ "$needs_re_audit" != "true" ]; then
-      auditors=$(printf '%s' "$auditors" | jq -c --argjson index "$index" --arg tree "$staged_tree" '.[$index].tree = $tree')
-      continue
+# 監査の条件の指紋を返す。前回の監査の結果は、指紋が同じときだけ再利用する。
+compute_audit_fingerprint() {
+  local doc
+  {
+    # 監査のプロンプト・モデル・推論の強さ・ツール・出力の形式の変化を検出するため、このスクリプトと共有ロジックの内容も指紋に含める。
+    cat "$AUDIT_SCRIPT" "$COMMON_LIB" "$auditor_rules_path" || exit 1
+    printf '%s\n' "$repo_name" "$auditor_name" "$auditor_scope"
+    for doc in ${extra_docs[@]+"${extra_docs[@]}"}; do
+      printf '%s\n' "$doc"
+      cat "${expected_repo_root}/${doc}" || exit 1
+    done
+    # 全般の監査エージェントは一覧に無い監査エージェントの固有ルールも受け持つため、固有ルールがあるときは一覧の変化で審査し直す。
+    if [ "$auditor_id" = "$CATCH_ALL_AUDITOR_ID" ] && [ -n "$OVERLAY_RULES" ]; then
+      printf '%s\n' "$auditor_roster"
     fi
-    delta=$(diff_trees "$auditor_tree" "$staged_tree") \
+  } | shasum -a 256 | cut -d' ' -f1
+}
+
+# 前回の結果を引き継げる監査の記録 1 件を、再利用するか、会話を続けるか、捨てて担当のファイルを新しく審査するかに分ける。
+# 引数は、記録。担当済みのファイルの一覧を assigned_files_json に入れ、どの記録も担当していないファイルを引き受けたら added_files_json を空にする。
+plan_carried_audit() {
+  local record="$1" previous_tree findings delta delta_bytes total_bytes own_changed_json assigned_files changed_lines
+  local resume_prompt fallback_prompt fallback_bytes staged_own_files is_condition_changed update_bytes=0
+  local restart_hint="最初から審査し直すときは、${state_file} を削除してください。"
+  previous_tree=$(printf '%s' "$record" | jq -r '.result.tree')
+
+  is_condition_changed=$(printf '%s' "$record" | jq -r --arg fingerprint "$fingerprint" '.result.fingerprint != $fingerprint')
+
+  if [ "$previous_tree" = "$staged_tree" ] && [ "$is_condition_changed" = false ]; then
+    add_audit_record "$(printf '%s' "$record" | jq -c 'del(.error) | .status = "done"')"
+    log_audit_line "監査 (${auditor_name}): 前回の結果を再利用 / 指摘 $(printf '%s' "$record" | jq '.result.findings | length') 件" \
+      || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
+  else
+    delta=$(diff_trees "$previous_tree" "$staged_tree") \
       || fail_closed "前回審査した内容からの変更を取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null) ${restart_hint}"
-    # 続ける会話には前回までに渡した差分が残るため、合計が監査予算に収まるかを確かめる。
-    total_bytes=$(( $(printf '%s' "$auditor" | jq -r '.diff_bytes') + $(printf '%s' "$delta" | wc -c | tr -d ' ') ))
-    [ "$total_bytes" -gt "$diff_budget" ] && fail_closed "auditor の会話に渡す diff の合計が監査予算を超過 (${total_bytes} bytes > ${diff_budget})。${restart_hint}"
-    assigned_files=$(printf '%s' "$auditor" | jq -r '.files[]')
+    delta_bytes=$(printf '%s' "$delta" | wc -c | tr -d ' ')
+    findings=$(printf '%s' "$record" | jq -c '.result.findings')
+    # 会話に残る前のルールで審査させないため、監査の条件が変わった会話には、今のルールを含むプロンプトを渡し直す。
+    if [ "$is_condition_changed" = true ]; then
+      update_bytes=$(build_prompt_preamble "$(printf '%s' "$record" | jq -r '.files[] | "- \(.)"')" | wc -c | tr -d ' ')
+    fi
+    # 続ける会話には前回までに渡した内容が残るため、合計が監査予算に収まるかを確かめる。
+    total_bytes=$(( $(printf '%s' "$record" | jq '.result.sent_bytes') + update_bytes + delta_bytes ))
+    # 会話を続けられず前回の指摘と変更も渡せない記録は、担当のファイルを新しく審査させるため、引き継がない。
+    if [ "$total_bytes" -gt "$diff_budget" ] && { [ "$findings" = "[]" ] || [ "$delta_bytes" -gt "$diff_budget" ]; }; then
+      return 0
+    fi
+    # 渡す変更にファイルの全体が含まれるようにするため、再試行で加えたファイルは、前回の内容でそのファイルを変えていない監査の Claude の担当に加える。
+    if [ "$added_files_json" != "[]" ]; then
+      own_changed_json=$(list_changed_names_json "$base_tree" "$previous_tree") \
+        || fail_closed "前回ステージしていたファイルを取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null) ${restart_hint}"
+      if [ "$(jq -nr --argjson added "$added_files_json" --argjson changed "$own_changed_json" '$added - $changed == $added')" = "true" ]; then
+        record=$(printf '%s' "$record" | jq -c --argjson added "$added_files_json" '.files += $added')
+        added_files_json='[]'
+      fi
+    fi
+    assigned_files=$(printf '%s' "$record" | jq -r '.files[]')
     changed_lines=$(list_lines_changed_from_head "$assigned_files") \
       || fail_closed "直前のコミットから変わっている箇所を取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null) ${restart_hint}"
-    entry=$(printf '%s' "$auditor" | jq -c --argjson total_bytes "$total_bytes" --arg tree "$staged_tree" '. + {diff_bytes: $total_bytes, tree: $tree}')
-    add_audit_job "$(build_re_audit_prompt "$delta" "$assigned_files" "$changed_lines")" "$(printf '%s' "$auditor" | jq -r '.session_id')" "$entry"
-  done
+    record=$(printf '%s' "$record" | jq -c '.status = "pending" | del(.error)')
+
+    if [ "$findings" != "[]" ] && [ "$delta_bytes" -le "$diff_budget" ]; then
+      fallback_prompt=$(build_rereview_prompt "$findings" "$delta" "$assigned_files" "$changed_lines")
+      fallback_bytes="$delta_bytes"
+    else
+      staged_own_files=$(jq -nr --argjson record "$record" --argjson staged "$staged_names_json" '$record.files - ($record.files - $staged) | .[]')
+      local own_files=()
+      local file
+      while IFS= read -r file; do
+        [ -z "$file" ] || own_files+=("$file")
+      done <<< "$staged_own_files"
+      local own_diff=""
+      [ "${#own_files[@]}" -eq 0 ] || own_diff=$(kn_diff_staged_files "$DIFF_CONTEXT_LINES" "${own_files[@]}" 2>/dev/null)
+      fallback_prompt=$(build_prompt "$own_diff" "$(printf '%s\n' "$staged_own_files" | sed 's/^/- /')")
+      fallback_bytes=$(printf '%s' "$own_diff" | wc -c | tr -d ' ')
+    fi
+
+    if [ "$total_bytes" -gt "$diff_budget" ]; then
+      add_audit_job "$record" "$fallback_prompt" "" "$fallback_bytes"
+    else
+      resume_prompt=$(
+        if [ "$is_condition_changed" = true ]; then
+          printf '監査の条件が変わりました。ルール・担当・レビュー方針を次の内容に置き換え、このあとの「同じルールとレビュー方針」は置き換えた後のものとして扱ってください。置き換えた後のルールに当たる違反は、前回までに渡した差分の箇所も返してください。\n\n'
+          build_prompt_preamble "$(printf '%s\n' "$assigned_files" | sed 's/^/- /')"
+          printf '\n'
+        else
+          printf '今回の監査エージェントと担当:\n%s\n\n' "$auditor_roster"
+        fi
+        build_re_audit_prompt "$delta" "$assigned_files" "$changed_lines")
+      add_audit_job "$record" "$resume_prompt" "$(printf '%s' "$record" | jq -r '.result.session_id')" "$total_bytes" "$fallback_prompt" "$fallback_bytes"
+    fi
+  fi
+  assigned_files_json=$(jq -nc --argjson assigned "$assigned_files_json" --argjson record "$record" '$assigned + $record.files') \
+    || fail_closed "担当済みのファイルを求められない。${restart_hint}"
 }
 
 # 監査の Claude が記述を探せるようにするため、固定したステージ内容のファイルを展開する。
@@ -512,10 +600,10 @@ export_staged_files() {
   git checkout-index --all --prefix="${staged_files_dir}/" 2>"$err_file"
 }
 
-# 監査エージェントごとの監査を加える。引数は、前回の審査の記録の監査エージェントの一覧 (JSON) と、前回の審査でステージしていた内容のツリー (前回の記録が無いときは空)。
-# 渡すルールの構成が前回と同じ監査エージェントは前回の会話の続きを、それ以外の監査エージェントは新しい監査を加える。今回起動しない監査エージェントの記録は捨てる。
+# 監査エージェントごとに、前回の審査の記録を引き継ぐ監査と新しい監査を加える。引数は、前回の審査の記録の一覧 (JSON)。
+# 完了した結果がある記録のうち、監査の条件が変わっていないものと、指摘を出したものを引き継ぐ。今回起動しない監査エージェントの記録は捨てる。
 plan_auditor_jobs() {
-  local previous_auditors="$1" previous_tree="$2" planned_auditors='[]' index count rules_bytes
+  local previous_auditors="$1" index count rules_bytes carried carried_count carried_index
   count=$(printf '%s' "$audit_plan" | jq 'length') || fail_closed '監査エージェントの一覧を読めない。'
   for (( index = 0; index < count; index++ )); do
     auditor_plan=$(printf '%s' "$audit_plan" | jq -c --argjson index "$index" '.[$index]')
@@ -529,37 +617,63 @@ plan_auditor_jobs() {
     if [ "$diff_budget" -lt "$MIN_DIFF_BUDGET_BYTES" ]; then
       fail_closed "「${auditor_name}」の監査エージェントのルール群が大きく diff 予算を確保できない (rules=${rules_bytes} bytes, max=${MAX_PROMPT_BYTES})。"
     fi
+    fingerprint=$(compute_audit_fingerprint) || fail_closed "「${auditor_name}」の監査エージェントの監査の条件を読めない。"
 
-    auditors=$(printf '%s' "$previous_auditors" | jq -c --argjson plan "$auditor_plan" '[.[] | select(.auditor == $plan.id and .rules == $plan.rules)]') \
+    carried=$(printf '%s' "$previous_auditors" | jq -c --arg auditor "$auditor_id" --arg fingerprint "$fingerprint" \
+      '[.[] | select(.auditor == $auditor and .result != null and (.result.fingerprint == $fingerprint or (.result.findings | length > 0)))]') \
       || fail_closed "前回の審査の記録から「${auditor_name}」の監査エージェントの記録を選べない。${state_file} を削除してから commit してください。"
+    # 打ち切られてまだ審査していないファイルは、全体を審査させるため、再試行で加えたファイルに含めない。
+    added_files_json=$(printf '%s' "$previous_auditors" | jq -c --arg auditor "$auditor_id" --argjson staged "$staged_names_json" \
+      '[.[] | select(.auditor == $auditor) | .files[]] as $previous | if $previous == [] then [] else $staged - $previous end') \
+      || fail_closed "再試行で加えたファイルを求められない。${state_file} を削除してから commit してください。"
     assigned_files_json='[]'
-    [ "$auditors" = "[]" ] || plan_re_audits "$previous_tree"
+    carried_count=$(printf '%s' "$carried" | jq 'length')
+    for (( carried_index = 0; carried_index < carried_count; carried_index++ )); do
+      plan_carried_audit "$(printf '%s' "$carried" | jq -c --argjson index "$carried_index" '.[$index]')"
+    done
     plan_unassigned_files "$assigned_files_json"
-    planned_auditors=$(jq -nc --argjson planned "$planned_auditors" --argjson added "$auditors" '$planned + $added')
   done
-  auditors="$planned_auditors"
 }
 
 save_auditor_state() {
   # 書いている途中で打ち切られても壊れた記録が残らないようにするため、別のファイルに書いてから置き換える。
   local writing_file="${state_file}.writing"
-  { jq -n --arg head "$head_commit" --arg tree "$staged_tree" --argjson auditors "$auditors" \
-      '{head: $head, tree: $tree, auditors: $auditors}' > "$writing_file" \
+  { jq -n --arg head "$head_commit" --argjson auditors "$planned_records" \
+      '{head: $head, auditors: $auditors}' > "$writing_file" \
     && mv "$writing_file" "$state_file"; } \
     || fail_closed "審査の記録 (${state_file}) を書けない。"
+  is_state_saved=true
+}
+
+# 監査の状態ごとの件数を監査ログに書く。打ち切られた監査は、未実行に数える。
+log_audit_statuses() {
+  local summary
+  summary=$(jq -r '.auditors
+    | "監査の状態: 違反あり \(map(select(.status == "done" and (.result.findings | length > 0))) | length) 件 / 違反なし \(map(select(.status == "done" and (.result.findings | length == 0))) | length) 件 / 未実行 \(map(select(.status == "pending")) | length) 件 / 実行失敗 \(map(select(.status == "failed")) | length) 件"' "$state_file") || return 1
+  log_audit_line "$summary"
 }
 
 format_findings() {
-  jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [監査エージェント: \(.auditor) / 違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"'
+  jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n" + ([.bases[] | "    監査エージェント: \(.auditor)\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"] | join("\n"))'
 }
 
 # 確認ダイアログは長い理由の後半を省略するため、指摘ごとの 1 行の一覧を詳細より前に出す。
 format_finding_summary() {
-  jq -r '.[] | "- \(.file):\(.line)  [\(.auditor)] \(.rule)"'
+  jq -r '.[] | "- \(.file):\(.line)  " + ([.bases[] | "[\(.auditor)] \(.rule)"] | join(" / "))'
+}
+
+# 監査していない内容のコミットを通さないため、監査した HEAD とステージ内容が、今コミットする内容と同じかを確かめる。
+verify_commit_target() {
+  local current_head current_tree
+  current_head=$(git rev-parse --verify --quiet HEAD)
+  current_tree=$(unset GIT_INDEX_FILE; kn_write_staged_tree) || fail_closed 'コミットするステージ内容のツリーを作れない。'
+  [ "$current_head" = "$head_commit" ] && [ "$current_tree" = "$staged_tree" ] \
+    || reject_command '監査の途中でステージ内容か HEAD が変わったため、コミットを止めた。もう一度コミットしてください。'
 }
 
 # git の pre-commit フックがコミットを通す判定を確かめるため、ステージ内容を監査の記録に残す。
 record_pass() {
+  verify_commit_target
   kn_record_audit_pass claude || fail_closed '監査の記録を書けない。'
 }
 
@@ -576,10 +690,15 @@ err_file=$(mktemp)
 config_file=""
 export_dir=""
 audit_outcome=""
+is_state_saved=false
+planned_records='[]'
 
 # 監査の終わり方によらず、監査のプロセスを終了し、コミット全体の所要時間を記録して、一時ファイルを消す。
 finish_audit() {
   [ "${#job_pids[@]}" -gt 0 ] && kn_stop_process_groups "${job_pids[@]}"
+  if [ "$is_state_saved" = true ]; then
+    log_audit_statuses || printf '⚠️  pre-commit-claude-audit: 監査の状態を監査ログ (%s) に書けない。\n' "$AUDIT_LOG_FILE" >&2
+  fi
   if [ -n "$audit_outcome" ]; then
     log_audit_line "コミット全体: ${SECONDS} 秒 / ${audit_outcome}" \
       || printf '⚠️  pre-commit-claude-audit: 監査ログ (%s) を書けない。\n' "$AUDIT_LOG_FILE" >&2
@@ -661,9 +780,9 @@ OVERLAY_RULES=""
 staged_diff=$(git diff --cached -M -U"$DIFF_CONTEXT_LINES" --diff-filter="$KN_AUDITED_CHANGE_TYPES" -- . "${EXCLUDED_PATHSPECS[@]}" 2>/dev/null)
 if [ -z "$staged_diff" ]; then
   # 監査する差分が空の記録が無いと、監査が動かなかったのか差分が無かったのかをログから見分けられないため、差分が空でも記録する。
+  record_pass
   log_audit_entry "allow_no_diff" "$repo_name" '[]' || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
   audit_outcome="allow_no_diff"
-  record_pass
   exit 0
 fi
 
@@ -706,29 +825,29 @@ if [ "$expected_repo_root" = "$shared_repo_root" ]; then
     || reject_command "ステージした共通ルールと監査担当ルール対応表 (${AUDITOR_MAP_PATH}) が食い違っているため、コミットを止めた。このままコミットすると、すべてのリポジトリの監査が失敗する。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null)"
 fi
 
+# コミットが 1 つも無いリポジトリも再審査できるようにするため、HEAD が無いときは空のツリーと比べる。
+base_tree="${head_commit:-$(git hash-object -t tree /dev/null)}"
 previous_auditors='[]'
-previous_tree=""
 if [ -f "$state_file" ]; then
-  previous_state=$(jq -ce 'select((.head | type == "string") and (.tree | type == "string") and (.auditors | type == "array" and all(.[]; (.tree | type == "string") and (.auditor | type == "string") and (.rules | type == "array"))))' "$state_file") \
+  previous_state=$(jq -ce 'select((.head | type == "string") and (.auditors | type == "array" and all(.[]; (.auditor | type == "string") and (.files | type == "array") and has("result") and (.result == null or (.result | (.tree | type == "string") and (.fingerprint | type == "string") and (.session_id | type == "string") and (.sent_bytes | type == "number") and (.findings | type == "array"))))))' "$state_file") \
     || fail_closed "前回の審査の記録 (${state_file}) が壊れている。削除してから commit してください。"
   # コミットが作られたあとにステージした差分は別の変更のため、HEAD が前回の審査のときと同じ場合だけ、前回の監査の Claude に続きを審査させる。
   if [ "$(printf '%s' "$previous_state" | jq -r '.head')" = "$head_commit" ]; then
     previous_auditors=$(printf '%s' "$previous_state" | jq -c '.auditors')
-    previous_tree=$(printf '%s' "$previous_state" | jq -r '.tree')
   fi
 fi
-plan_auditor_jobs "$previous_auditors" "$previous_tree"
+plan_auditor_jobs "$previous_auditors"
 # 監査の Claude が終わるごとに結果を書き足せるようにするため、監査を始める前に記録を書く。
 save_auditor_state
 run_audit_jobs
 auditors=$(jq -c '.auditors' "$state_file") || fail_closed "審査の記録 (${state_file}) を読めない。削除してから commit してください。"
-all_findings=$(printf '%s' "$auditors" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | .name as $auditor | .findings[] | . + {auditor: $auditor}] | sort_by_neglect_risk') || fail_closed "審査の記録 (${state_file}) から指摘を取り出せない。削除してから commit してください。"
+all_findings=$(printf '%s' "$auditors" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | .name as $auditor | .result.findings[] | . + {auditor: $auditor}] | merge_findings | sort_by_neglect_risk') || fail_closed "審査の記録 (${state_file}) から指摘を取り出せない。削除してから commit してください。"
 
 findings_count=$(printf '%s' "$all_findings" | jq 'length')
 if [ "$findings_count" -eq 0 ]; then
   # 指摘なしの記録が無いと、監査が動かなかったのか指摘が 0 件だったのかをログから見分けられないため、指摘なしでも記録する。
-  log_audit_entry "allow" "$repo_name" "$all_findings" || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
   record_pass
+  log_audit_entry "allow" "$repo_name" "$all_findings" || fail_closed "監査ログ (${AUDIT_LOG_FILE}) を書けない。"
   audit_outcome="allow"
   exit 0
 fi

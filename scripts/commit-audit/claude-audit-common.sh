@@ -157,13 +157,16 @@ readonly KN_AUDIT_NAMES=(machine claude)
 readonly KN_AUDIT_RECORDS_MISSING=1
 readonly KN_AUDIT_RECORDS_UNREADABLE=2
 
+# ほかのワークツリーや別のコミットの上で通した監査の記録でコミットが通らないようにするため、記録はワークツリーごとに置き、名前に HEAD を含める。
 kn_build_audit_record_path() {
-  local audit_name="$1" tree="$2" git_common_dir
-  git_common_dir=$(git rev-parse --path-format=absolute --git-common-dir) || return 1
-  printf '%s/%s/%s-%s' "$git_common_dir" "$KN_AUDIT_RECORD_DIR_NAME" "$audit_name" "$tree"
+  local audit_name="$1" tree="$2" git_dir head_commit
+  git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
+  # コミットが 1 つも無いリポジトリでは HEAD が取れないため、空文字にする。
+  head_commit=$(git rev-parse --verify --quiet HEAD)
+  printf '%s/%s/%s-%s-%s' "$git_dir" "$KN_AUDIT_RECORD_DIR_NAME" "$audit_name" "$head_commit" "$tree"
 }
 
-# 今ステージされている内容を、監査がコミットを通したと記録する。コミット先のリポジトリの中で呼ぶ。
+# 今の HEAD とステージされている内容を、監査がコミットを通したと記録する。コミット先のリポジトリの中で呼ぶ。
 kn_record_audit_pass() {
   local audit_name="$1" tree record_path
   tree=$(kn_write_staged_tree) || return 1
@@ -174,7 +177,7 @@ kn_record_audit_pass() {
   : > "$record_path"
 }
 
-# 今ステージされている内容について、すべての監査の記録が有効なら、記録を消費して 0 を返す。1 つでも欠けていれば、何も消費せず KN_AUDIT_RECORDS_MISSING を返す。git の操作に失敗したときは KN_AUDIT_RECORDS_UNREADABLE を返す。コミット先のリポジトリの中で呼ぶ。
+# 今の HEAD とステージされている内容について、すべての監査の記録が有効なら、記録を消費して 0 を返す。1 つでも欠けていれば、何も消費せず KN_AUDIT_RECORDS_MISSING を返す。git の操作に失敗したときは KN_AUDIT_RECORDS_UNREADABLE を返す。コミット先のリポジトリの中で呼ぶ。
 kn_consume_audit_records() {
   local tree audit_name record_path
   local record_paths=()
