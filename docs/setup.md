@@ -1,12 +1,13 @@
 # セットアップ
 
-このリポジトリのフック、条件付きで読み込むルールとスキル、Codex の指示ファイル、コミット前の監査を使えるようにする。
+このリポジトリのフック、条件付きで読み込むルールとスキル、Codex の指示ファイルとルール編集の承認、コミット前の監査を使えるようにする。
 
 ## 前提条件
 
 - このリポジトリをクローンしてある
 - git、make、jq、ruby、python3、perl、Claude Code の `claude` コマンドが使える
 - Codex を使うときは、Codex の `codex` コマンドが使える
+- Codex の権限プロファイルを使うときは、Codex 0.179.0 以降を使う
 
 ## 注意書き
 
@@ -81,6 +82,93 @@
    ```
 
    - 想定結果: `1` と表示される
+
+## Codex のルール編集の承認
+
+管理対象リポジトリごとに、Codex の権限プロファイルを使って `rules` フォルダを読み取り専用にする。ファイル編集やシェルのコマンドが書き込み権限を要するときは、ユーザーが承認する。
+
+- `git pull` などの Git の操作で `rules` フォルダの内容が変わるときも承認が要る
+- 利用者やプロジェクトの Codex 設定に `sandbox_mode` や `sandbox_workspace_write` があるときは、権限プロファイルに移行する。詳しくは [Codex の権限プロファイル](https://developers.openai.com/codex/permissions) を参照する
+- 恒久的に承認したコマンドは、サンドボックスの外で承認なしに実行される。`rules` フォルダを書き換えられるコマンドは、実行するたびに承認する
+- ワークツリーで作業するときは、そのワークツリーを Codex のワークスペースのルートにする。権限プロファイルはワークスペースのルートを基準に適用される
+
+### 設定するワークツリーの確認
+
+1. ターミナルで、管理対象リポジトリのルートに移動する。置き換える値は、そのリポジトリの `git clone` を実行したフォルダの中にある、リポジトリ名のフォルダの場所である。
+
+   ```sh
+   cd "{{管理対象リポジトリのフォルダの場所}}"
+   ```
+
+   - 想定結果: 何も表示されない
+2. リポジトリにあるワークツリーを一覧にする。
+
+   ```sh
+   git worktree list
+   ```
+
+   - 想定結果: 本体のチェックアウトと、作成済みのワークツリーの場所が表示される
+
+### ワークツリーごとの承認と権限プロファイルの設定
+
+本体のチェックアウトに設定を追加しても、設定を含まないブランチから作成したワークツリーには反映されない。一覧に表示されたすべてのワークツリーで、この手順を実行する。新しいワークツリーを作ったときも、そのワークツリーで Codex を使う前に設定を確かめる。
+
+1. ターミナルで、対象のワークツリーのルートに移動する。置き換える値は、`git worktree list` が表示したワークツリーの場所である。
+
+   ```sh
+   cd "{{ワークツリーの場所}}"
+   ```
+
+   - 想定結果: 何も表示されない
+2. Codex がコマンドの実行の許可に使うルールファイルを一覧にする。
+
+   ```sh
+   for dir in "${CODEX_HOME:-$HOME/.codex}/rules" /etc/codex/rules .codex/rules; do
+     if [ -d "$dir" ]; then
+       find -L "$dir" -maxdepth 1 -type f -name '*.rules' -print
+     fi
+   done
+   ```
+
+   - 想定結果: 設定済みのルールファイルの場所が表示される。ルールファイルが無ければ何も表示されない
+3. ルールファイルが表示されたときは、それぞれをエディタで開き、各 `prefix_rule` の `pattern` と `decision` を確認する。`allow` か、`decision` を省略しているコマンドのうち、`rules` フォルダを書き換えられるもの (例: `git pull`、シェルやスクリプトの実行) は `decision` を `prompt` にして保存する。書き換えられるか判断できないコマンドも `prompt` にする。
+
+   ```starlark
+   prefix_rule(pattern = ["git", "pull"], decision = "prompt")
+   ```
+
+   - 想定結果: `rules` フォルダを書き換えられるコマンドの恒久的な許可が無くなる。詳しくは [Codex のコマンドの実行ルール](https://learn.chatgpt.com/docs/agent-configuration/rules) を参照する
+4. ルールファイルがあるときは、`git pull` など、毎回承認するコマンドの判定を確かめる。置き換える値は、手順2で表示されたルールファイルの場所である。複数あるときは、すべてのルールファイルを `--rules` で一つずつ指定する。
+
+   ```sh
+   codex execpolicy check --pretty --rules "{{ルールファイルの場所}}" -- git pull
+   ```
+
+   - 想定結果: JSON の最上位の `decision` が `prompt` か `forbidden` であるか、`matchedRules` が空である。最上位の `decision` が `allow` のときは手順3に戻る
+5. 対象のワークツリーに `.codex/config.toml` があるかを確認する。
+
+   ```sh
+   ls -l .codex/config.toml
+   ```
+
+   - 想定結果: ファイルの情報が表示されるか、ファイルが無いというエラーが表示される
+6. 対象のワークツリーの Codex 設定に権限プロファイルを設定する。
+
+   - `.codex/config.toml` が無いときは、次のコマンドを実行する。
+
+     ```sh
+     mkdir -p .codex
+     cp -n ~/.keyandnotes-rules/.codex/config.toml .codex/config.toml
+     ```
+
+   - `.codex/config.toml` があるときは、そのファイルと `~/.keyandnotes-rules/.codex/config.toml` をエディタで開く。共通設定の `default_permissions`・`approval_policy`・`approvals_reviewer` を、管理対象リポジトリの設定の最初のテーブルより前に書く。同名の設定があれば値を置き換える。共通設定の `permissions.keyandnotes` と `permissions.keyandnotes.filesystem.":workspace_roots"` のテーブルを転記し、既に同名のテーブルがあれば内容を置き換える。設定が既に共通設定と同じであれば、そのままにする。ファイルを保存する。
+   - 想定結果: `.codex/config.toml` に `keyandnotes` の権限プロファイルと、ユーザーが承認する設定がある
+7. Codex を起動し直し、対象のワークツリーのルートを作業フォルダにして新しいセッションを始める。プロジェクトの設定を読み込むため、プロジェクトを信頼する。
+
+   - 想定結果: 新しいセッションが始まる
+8. Codex の権限の選択欄で `Custom (config.toml)` を選ぶ。CLI では `/permissions` で `keyandnotes` の権限プロファイルを確認する。
+
+   - 想定結果: `keyandnotes` の権限プロファイルを使い、承認者がユーザーになる。権限プロファイルが表示されないときは Codex の作業を始めず、対象のワークツリーの設定とプロジェクトの信頼を確かめる
 
 ## コミット前の監査の対象リポジトリ
 

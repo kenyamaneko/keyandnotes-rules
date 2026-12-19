@@ -1,0 +1,10 @@
+default_permissions = "keyandnotes"
+approval_policy = "on-request"
+approvals_reviewer = "user"
+
+[permissions.keyandnotes]
+description = "Key and Notes のルールの編集にはユーザーの承認が要る"
+extends = ":workspace"
+
+[permissions.keyandnotes.filesystem.":workspace_roots"]
+"rules" = "read"
