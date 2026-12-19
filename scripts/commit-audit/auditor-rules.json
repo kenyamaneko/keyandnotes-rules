@@ -54,6 +54,9 @@
     "storage.md": {
       "auditor": "common"
     },
+    "bug-fix.md": {
+      "auditor": "common"
+    },
     "review-comment.md": {
       "auditor": "common"
     },
@@ -151,9 +154,7 @@
   ],
   "reference": {
     "coding": {
-      "principles.md": [
-        "根本解決とワークアラウンド"
-      ]
+      "bug-fix.md": "all"
     },
     "test_design": {
       "testing.md": [
