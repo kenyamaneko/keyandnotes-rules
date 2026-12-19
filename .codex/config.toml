@@ -8,3 +8,5 @@ extends = ":workspace"
 
 [permissions.keyandnotes.filesystem.":workspace_roots"]
 "rules" = "read"
+"local/rules" = "read"
+".claude/rules" = "read"

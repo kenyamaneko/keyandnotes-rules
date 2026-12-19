@@ -81,7 +81,7 @@ elif ! grep -qE '^[[:space:]]*set[[:space:]]*=.*KN_AI_AGENT' "$codex_config_file
 fi
 printf 'Codex の環境変数を設定した: %s\n' "$codex_config_file"
 
-# どのリポジトリの会話でも読み込まれるようにするため、パス指定付きのルールとスキルは利用者の設定のフォルダにリンクする。
+# 共通ルールだけを全リポジトリで読み込ませるため、共通のパス指定付きルールとスキルを利用者の設定のフォルダにリンクする。
 claude_dir="$(dirname "$settings_file")"
 rules_dir="${main_checkout_dir}/rules"
 rule_links_dir="${claude_dir}/rules/keyandnotes-rules"

@@ -588,7 +588,7 @@ class Test本体__コミット前の監査__監査エージェントの起動と
             + coding_text
             + "\n\n## [監査参考 / base] rules/principles.md\n"
             + "## ルールの階層と優先順位\n階層の本文。\n\n"
-            + "\n\n## [固有 / shop] rules/shipping.md (共通ルールと衝突する場合はこちらを優先)\n"
+            + "\n\n## [固有 / shop] shipping.md (共通ルールと衝突する場合はこちらを優先)\n"
             + "送料の固有の本文。\n"
         )
 
