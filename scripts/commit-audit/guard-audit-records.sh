@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# コミット前の監査が使う記録 (コミットの試行の回数・指摘の承認・監査を通した記録・審査の記録) を操作する AI のコマンドとファイル編集を拒否する。上限の解除と指摘の承認を、ユーザーの入力だけにするためである。
-# PreToolUse (Bash|Edit|Write) から呼ばれ、stdin の JSON を受け取る。拒否は exit 2。
+# コミット前の監査が使う記録 (コミットの試行の回数・監査の再開の許可・指摘の承認・監査を通した記録・審査の記録) を操作する AI のコマンドとファイル編集と、再開と承認の言葉を AI がプロンプトやメッセージにして送る操作を拒否する。ユーザーの入力なしに監査の再開と指摘の承認ができないようにするためである。
+# PreToolUse (Bash|Edit|Write|CronCreate|ScheduleWakeup|SendMessage) から呼ばれ、stdin の JSON を受け取る。拒否は exit 2。
 # コマンドの文字列を見て判定するため、実行時に組み立てたパスの操作は止められない。AI とフックは同じ OS ユーザーで動くため、この強さが上限になる。
 
 set -uo pipefail
@@ -16,17 +16,31 @@ reject() {
 # shellcheck source=/dev/null
 source "$COMMON_LIB" || reject "共有ロジック (${COMMON_LIB}) を読み込めないため、操作を確かめられない。"
 
-# 記録の場所の名前、記録を書き換える関数の呼び出し、解除と承認のスクリプトに入力を渡す実行を、記録の操作とみなす。
+input=$(cat)
+tool_name=$(printf '%s' "$input" | jq -er '.tool_name') || reject '入力の JSON からツールの名前を読めないため、操作を確かめられない。'
+
+# 予約したプロンプトと別の会話へのメッセージは、ユーザーの入力と同じフックを動かすため、再開と承認の言葉で始まる内容を拒否する。
+case "$tool_name" in
+  CronCreate | ScheduleWakeup | SendMessage)
+    text=$(printf '%s' "$input" | jq -r '(.tool_input.prompt // .tool_input.message // "") | tostring | gsub("^\\s+"; "")') \
+      || reject '入力の JSON から送る内容を読めないため、操作を確かめられない。'
+    [[ "$text" == "${KN_AUDIT_RESUME_PHRASE}"* || "$text" == "${KN_APPROVAL_PHRASE}"* ]] || exit 0
+    reject "「${KN_AUDIT_RESUME_PHRASE}」と「${KN_APPROVAL_PHRASE}」で始まるプロンプトとメッセージは送れません。監査の再開と指摘の承認は、ユーザーが自分で入力します。"
+    ;;
+esac
+
+# 記録の場所の名前、記録を書き換える関数の呼び出し、再開と承認のスクリプトに入力を渡す実行を、記録の操作とみなす。
 attempt_dir_name=$(basename "$KN_COMMIT_ATTEMPT_DIR")
 approval_dir_name=$(basename "$KN_APPROVAL_DIR")
 pending_dir_name=$(basename "$KN_PENDING_DIR")
+resume_grant_dir_name=$(basename "$KN_RESUME_GRANT_DIR")
 readonly RECORD_DIR_PATTERN="${KN_AUDIT_RECORD_DIR_NAME}([^-[:alnum:]_]|\$)"
-readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|clear_limited_commit_attempts|count_rejected_commit)|kn_record_audit_pass|kn_record_finding_approval|kn_register_pending_finding'
-readonly PIPED_INPUT_SCRIPT_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*(release-attempt-limit|record-finding-approval)\.sh'
-readonly REDIRECTED_INPUT_SCRIPT_PATTERN='(release-attempt-limit|record-finding-approval)\.sh["'\'']?[[:space:]]*<'
+readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|write_commit_attempts|count_rejected_commit|bind_limited_attempts_to_session|resume_limited_attempts|resume_granted_attempts|issue_resume_grant|revoke_resume_grants)|kn_record_audit_pass|kn_record_finding_approval|kn_register_pending_finding'
+readonly PIPED_INPUT_SCRIPT_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*(resume-audit-on-input|record-finding-approval)\.sh'
+readonly REDIRECTED_INPUT_SCRIPT_PATTERN='(resume-audit-on-input|record-finding-approval)\.sh["'\'']?[[:space:]]*<'
 
 # Codex の apply_patch は、tool_input.command にパッチの本文を渡す。パッチの文脈の行に記録の名前が書かれていても、記録を操作しないため、編集するファイルの場所の行だけを見る。
-target=$(jq -er '
+target=$(printf '%s' "$input" | jq -er '
   .tool_input as $input
   | if .tool_name == "apply_patch"
     then $input.command | split("\n") | map(select(test("^\\*\\*\\* (Add File|Update File|Delete File|Move to): "))) | join("\n")
@@ -37,6 +51,7 @@ grep -qE \
   -e "$attempt_dir_name" \
   -e "$approval_dir_name" \
   -e "$pending_dir_name" \
+  -e "$resume_grant_dir_name" \
   -e "$RECORD_DIR_PATTERN" \
   -e "$AUDITOR_STATE_FILE_NAME" \
   -e "$RECORD_FUNCTION_PATTERN" \
@@ -44,4 +59,4 @@ grep -qE \
   -e "$REDIRECTED_INPUT_SCRIPT_PATTERN" <<< "$target" \
   || exit 0
 
-reject "コミット前の監査の記録を操作することはできません。上限の解除と指摘の承認ができるのは、ユーザーが AI ツールの入力欄に「${KN_LIMIT_RELEASE_PHRASE}」と入力するか、「${KN_APPROVAL_PHRASE}」に続けて指摘の番号か「${KN_APPROVAL_ALL_WORD}」を入力したときだけです。"
+reject "コミット前の監査の記録を操作することはできません。監査の再開と指摘の承認には、ユーザーが AI ツールの入力欄に「${KN_AUDIT_RESUME_PHRASE}」と入力するか、「${KN_APPROVAL_PHRASE}」に続けて指摘の番号か「${KN_APPROVAL_ALL_WORD}」を入力することが要ります。"

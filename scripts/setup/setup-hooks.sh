@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# このリポジトリのフックを Claude Code の設定ファイル (既定は ~/.claude/settings.json) と Codex のフックの設定ファイルに登録し、パス指定付きのルールとスキルのリンクを Claude Code の設定ファイルと同じフォルダに作り、git のフックの置き場を設定し、共通ルールのリポジトリへのリンクと Codex の指示ファイルを作る。
+# Claude Code と Codex で、共通のルール・スキル・コミット前の監査を使えるようにする。
+# 引数は Claude Code の設定ファイルで、省略すると ~/.claude/settings.json にする。
 
 set -euo pipefail
 
@@ -32,23 +33,23 @@ registered=$(jq \
   --arg guard "${scripts_dir}/rules-control/guard-rules-edit.sh" \
   --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
   --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
-  --arg release "${scripts_dir}/commit-audit/release-attempt-limit.sh" \
+  --arg resume "${scripts_dir}/commit-audit/resume-audit-on-input.sh" \
   --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
   --arg record_guard "${scripts_dir}/commit-audit/guard-audit-records.sh" \
   --argjson claude_audit_timeout "$KN_CLAUDE_AUDIT_TIMEOUT_SECONDS" \
   "${HOOKS_JQ_DEFINITIONS}"'
   unregister_own($dir)
   | .env.KN_AI_AGENT = "1"
-  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $release}, {type: "command", command: $approve}]})
+  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $resume}, {type: "command", command: $approve}]})
   | register("PreToolUse"; {matcher: "Edit|Write", hooks: [{type: "command", command: $guard}]})
-  | register("PreToolUse"; {matcher: "Bash|Edit|Write", hooks: [{type: "command", command: $record_guard}]})
+  | register("PreToolUse"; {matcher: "Bash|Edit|Write|CronCreate|ScheduleWakeup|SendMessage", hooks: [{type: "command", command: $record_guard}]})
   | register("PreToolUse"; {matcher: "Bash", hooks: [{type: "command", command: $machine_audit}, {type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
 ' "$settings_file")
 
 printf '%s\n' "$registered" > "$settings_file"
 printf 'フックを登録した: %s\n' "$settings_file"
 
-# Codex には、コミット前の監査とその承認・解除のフックだけを登録する。両ツールで同じ監査を使うため、フックのスクリプトは Claude Code と同じものにする。
+# Codex には、コミット前の監査とその承認・再開のフックだけを登録する。両ツールで同じ監査を使うため、フックのスクリプトは Claude Code と同じものにする。
 # 同じ層に hooks.json と config.toml の両方でフックを書くと二重に実行されるため、フックは hooks.json にだけ書く。
 codex_dir="${CODEX_HOME:-${HOME}/.codex}"
 codex_hooks_file="${codex_dir}/hooks.json"
@@ -60,13 +61,13 @@ codex_registered=$(jq \
   --arg dir "${scripts_dir}/" \
   --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
   --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
-  --arg release "${scripts_dir}/commit-audit/release-attempt-limit.sh" \
+  --arg resume "${scripts_dir}/commit-audit/resume-audit-on-input.sh" \
   --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
   --arg record_guard "${scripts_dir}/commit-audit/guard-audit-records.sh" \
   --argjson claude_audit_timeout "$KN_CLAUDE_AUDIT_TIMEOUT_SECONDS" \
   "${HOOKS_JQ_DEFINITIONS}"'
   unregister_own($dir)
-  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $release}, {type: "command", command: $approve}]})
+  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $resume}, {type: "command", command: $approve}]})
   | register("PreToolUse"; {matcher: "^(Bash|apply_patch)$", hooks: [{type: "command", command: $record_guard}]})
   | register("PreToolUse"; {matcher: "^Bash$", hooks: [{type: "command", command: $machine_audit}, {type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
 ' "$codex_hooks_file")
@@ -87,7 +88,7 @@ claude_dir="$(dirname "$settings_file")"
 rules_dir="${main_checkout_dir}/rules"
 rule_links_dir="${claude_dir}/rules/keyandnotes-rules"
 
-mkdir -p "$rule_links_dir" "${claude_dir}/skills"
+mkdir -p "$rule_links_dir"
 # 移したか消したルールのリンクを残さないため、作り直す前に消す。
 find "$rule_links_dir" -type l -delete
 while IFS= read -r rule; do
@@ -98,16 +99,32 @@ while IFS= read -r rule; do
 done < <(find "$rules_dir" -type f -name '*.md')
 printf 'ルールのリンクを作った: %s\n' "$rule_links_dir"
 
-for skill in "$rules_dir"/skills/*/; do
-  link="${claude_dir}/skills/$(basename "$skill")"
-  # 同じ名前の利用者のスキルを壊さないため、リンクでないものがあるときは中止する。
-  if [ -e "$link" ] && [ ! -L "$link" ]; then
-    printf '%s がリンクでないため、スキルのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$link" >&2
-    exit 1
-  fi
-  ln -sfn "${skill%/}" "$link"
-done
-printf 'スキルのリンクを作った: %s\n' "${claude_dir}/skills"
+link_skills() {
+  local skills_dir="$1" skill link
+  mkdir -p "$skills_dir"
+  # 削除や改名をしたスキルのリンクを残さないため、このリポジトリのスキルを指していて指す先が無いリンクを消す。
+  for link in "$skills_dir"/*; do
+    if [ -L "$link" ] && [ ! -e "$link" ] && [[ "$(readlink "$link")" == "${rules_dir}/skills/"* ]]; then
+      rm "$link"
+    fi
+  done
+  for skill in "$rules_dir"/skills/*/; do
+    # スキルが 1 件も無いときは、展開されないワイルドカードがそのまま渡るため、飛ばす。
+    [ -d "$skill" ] || continue
+    link="${skills_dir}/$(basename "$skill")"
+    # 利用者が登録した同じ名前のスキルを壊さないため、このリポジトリを指すリンクでないものがあるときは中止する。
+    if { [ -e "$link" ] || [ -L "$link" ]; } && [[ "$(readlink "$link")" != "${main_checkout_dir}/"* ]]; then
+      printf '%s がこのリポジトリへのリンクでないため、スキルのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$link" >&2
+      exit 1
+    fi
+    ln -sfn "${skill%/}" "$link"
+  done
+  printf 'スキルのリンクを作った: %s\n' "$skills_dir"
+}
+
+link_skills "${claude_dir}/skills"
+# Codex は利用者のスキルを CODEX_HOME でなくホームフォルダの下から読むため、リンク先は HOME を基準にする。
+link_skills "${HOME}/.agents/skills"
 
 # どのリポジトリの git commit にも、コミット前の監査を通ったかの確認を効かせるため、git のフックの置き場を全リポジトリ共通で指定する。
 git config --global core.hooksPath "${scripts_dir}/git-hooks"

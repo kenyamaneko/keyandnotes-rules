@@ -15,11 +15,26 @@ readonly SHARED_REPO_DIR
 readonly COMMON_LIB="${SHARED_REPO_DIR}/scripts/commit-audit/claude-audit-common.sh"
 
 repo_name=""
+commit_attempts=0
+
+# 今の Bash の呼び出しがコミットの試行を上限に到達させたなら 0 を返す。再試行で通知を繰り返さないための判定。コミット先のリポジトリの中で呼ぶ。
+is_limit_reaching_call() {
+  local record counted_call_id
+  [ "${commit_attempts:-0}" -gt 0 ] && [ "$commit_attempts" -ge "$KN_MAX_COMMIT_ATTEMPTS" ] || return 1
+  # 記録が読めないときは、上限到達を伝え漏らさないため、通知する側にする。
+  record=$(kn_read_commit_attempts) || { kn_log_audit_failure "$repo_name" '機械の監査: コミットの試行の回数の記録を読めない。'; return 0; }
+  read -r _ _ counted_call_id <<< "$record"
+  [ "$counted_call_id" = "$tool_use_id" ]
+}
 
 fail_closed() {
   # 共有ロジックを読み込めないときもこの関数で止めるため、ログの関数と指示が未定義でも出力できるようにする。
   if declare -F kn_log_audit_failure >/dev/null; then
     kn_log_audit_failure "$repo_name" "機械の監査: $1"
+  fi
+  # 回数を数えたあとの障害は上限の通知まで進まないため、ここでも通知する。
+  if is_limit_reaching_call; then
+    kn_deny_at_attempt_limit "⚠️  pre-commit-machine-audit: $1 ${KN_LIMIT_REACHED_INSTRUCTION}" "$repo_name"
   fi
   printf '⚠️  pre-commit-machine-audit: %s 監査不能のため fail-safe で commit ブロック。%s%s\n' "$1" "${KN_AUDIT_FAILURE_INSTRUCTION-}" "${KN_COMMIT_HANDOFF_BAN-}" >&2
   exit 2
@@ -49,6 +64,7 @@ repos_config=$(kn_load_repos_config "$REPOS_CONFIG_FILE") || fail_closed "$repos
 repo_name=$(kn_repo_name "$PWD")
 kn_is_audit_target "$repos_config" "$repo_name" || exit 0
 tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
+session_id=$(printf '%s' "$input" | kn_read_session_id) || fail_closed '入力の JSON に会話の ID (session_id) が無い。'
 session_key=$(kn_build_session_key "$input") || fail_closed '入力の JSON に会話の ID (session_id) が無い。'
 
 staged=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" 2>/dev/null)
@@ -160,12 +176,17 @@ fi
 # HARD があれば block する (SOFT も併せて表示)。
 if [ "$hard_n" -gt 0 ]; then
   staged_tree=$(kn_write_staged_tree) || fail_closed 'ステージ内容のツリーを作れない。'
-  commit_attempts=$(kn_count_rejected_commit "$tool_use_id" "$(git rev-parse --verify --quiet HEAD)" "$staged_tree") \
+  findings=$(printf -- '- %s\n' "${hard_violations[@]}" ${soft_violations[@]+"${soft_violations[@]}"})
+  commit_attempts=$(kn_count_rejected_commit "$tool_use_id" "$(git rev-parse --verify --quiet HEAD)" "$staged_tree" "$session_id" "$findings") \
     || fail_closed "コミットの試行の回数を記録 (${KN_COMMIT_ATTEMPT_DIR}) に書けない。"
   kn_append_audit_log_line "$repo_name" "機械の監査: ルール違反で拒否 / HARD ${hard_n} 件 / 試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS}" \
     || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
-  {
-    printf '\n❌ pre-commit-machine-audit: HARD 違反 %d 件 / SOFT 違反 %d 件を検出 (target: %s)\n\n' "$hard_n" "$soft_n" "$target_cwd"
+  # 上限の通知から指摘の詳細をたどれるようにするため、指摘も監査ログに書く。
+  while IFS= read -r finding_line; do
+    kn_append_audit_log_line "$repo_name" "機械の監査: 指摘 ${finding_line#- }" || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
+  done <<< "$findings"
+  report=$(
+    printf '❌ pre-commit-machine-audit: HARD 違反 %d 件 / SOFT 違反 %d 件を検出 (target: %s)\n\n' "$hard_n" "$soft_n" "$target_cwd"
     printf '[HARD] commit ブロック対象:\n'
     for v in "${hard_violations[@]}"; do
       printf '  - %s\n' "$v"
@@ -183,7 +204,11 @@ if [ "$hard_n" -gt 0 ]; then
     else
       printf '%s\n' "$KN_COMMIT_HANDOFF_BAN"
     fi
-  } >&2
+  )
+  if is_limit_reaching_call; then
+    kn_deny_at_attempt_limit "$report" "$repo_name"
+  fi
+  printf '\n%s\n' "$report" >&2
   exit 2
 fi
 

@@ -18,11 +18,9 @@ source "$COMMON_LIB" || { printf '⚠️  record-finding-approval: 共有ロジ�
 
 input=$(cat)
 prompt=$(printf '%s' "$input" | kn_read_user_prompt) || fail '入力の JSON を読めない。'
-# 日本語の入力で打った全角の空白も区切りとして受け取る。
-normalized_prompt="${prompt//　/ }"
 # 「${KN_APPROVAL_PHRASE} の仕組みは?」のような、承認の言葉で始まる普通の質問を、承認の入力として止めないため、入力全体が「承認の言葉に、番号か全件が 0 個以上続く」書式のときだけ承認の入力として扱う。番号を付け忘れた入力も承認の入力として扱い、番号の指定を求める。
-[[ "$normalized_prompt" =~ ^${KN_APPROVAL_PHRASE}([[:space:]]+([0-9]+|${KN_APPROVAL_ALL_WORD}))*$ ]] || exit 0
-selection_text="${normalized_prompt#"${KN_APPROVAL_PHRASE}"}"
+[[ "$prompt" =~ ^${KN_APPROVAL_PHRASE}([[:space:]]+([0-9]+|${KN_APPROVAL_ALL_WORD}))*$ ]] || exit 0
+selection_text="${prompt#"${KN_APPROVAL_PHRASE}"}"
 
 set -f
 # shellcheck disable=SC2206
