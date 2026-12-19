@@ -26,7 +26,8 @@ registered=$(jq \
   --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
   --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
   --arg release "${scripts_dir}/commit-audit/release-attempt-limit.sh" \
-  --arg record_guard "${scripts_dir}/commit-audit/guard-attempt-record.sh" \
+  --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
+  --arg record_guard "${scripts_dir}/commit-audit/guard-audit-records.sh" \
   --argjson claude_audit_timeout "$KN_CLAUDE_AUDIT_TIMEOUT_SECONDS" \
   --arg hold "${scripts_dir}/report-check/hold-unchecked-report.sh" '
   def register($event; $entry):
@@ -36,7 +37,7 @@ registered=$(jq \
     | map_values(map(.hooks |= map(select((.command // "") | startswith($dir) | not))) | map(select(.hooks | length > 0)))
     | with_entries(select(.value | length > 0)))
   | .env.KN_AI_AGENT = "1"
-  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $release}]})
+  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $release}, {type: "command", command: $approve}]})
   | register("Stop"; {hooks: [{type: "command", command: $review}]})
   | register("MessageDisplay"; {hooks: [{type: "command", command: $hold}]})
   | register("PostToolUse"; {matcher: "Read", hooks: [{type: "command", command: $record}]})

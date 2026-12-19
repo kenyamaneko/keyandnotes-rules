@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# コミット前の監査のフック・上限を解除するフック・試行の回数の記録の操作を拒否するフック・git のフック・報告の検査・フックを登録する setup-hooks.sh から読み込まれる。
-# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録とコミットの試行の回数の読み書き・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
+# コミット前の監査のフック・上限を解除するフック・指摘を承認するフック・監査の記録の操作を拒否するフック・git のフック・報告の検査・フックを登録する setup-hooks.sh から読み込まれる。
+# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録・指摘の承認・コミットの試行の回数の読み書き・ユーザーの入力の取り出し・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
 
 KN_SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly KN_SHARED_REPO_DIR
@@ -11,8 +11,14 @@ readonly KN_LIMIT_RELEASE_PHRASE='コミット前監査の上限を解除'
 # 利用者の解除で全リポジトリの回数をまとめて消せるようにするため、回数はリポジトリの外の一か所に置く。
 readonly KN_COMMIT_ATTEMPT_DIR="${HOME}/.claude/kn-commit-audit-attempts"
 
-readonly KN_COMMIT_HANDOFF_BAN='コミットは Claude Code から実行します。ユーザーがコマンドを頼んだときを除き、監査を通せないときも、コミットのコマンドをユーザーに渡して実行を頼まないでください。'
-readonly KN_LIMIT_REACHED_INSTRUCTION="コミット前の監査を ${KN_MAX_COMMIT_ATTEMPTS} 回通せませんでした。修正と再コミットを止め、残っている指摘と、ルールの修正を含む方針の見直しの案をユーザーに相談してください。上限の解除をユーザーに依頼するときは、残っている指摘が妥当でないことを、根拠となる条文を挙げて示してください。妥当でないことを示せない指摘があるときは、その指摘の根拠のルールの修正か、指摘への修正のしかたの見直しを提案してください。コミットを再開できるのは、ユーザーが Claude Code の入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力したあとです。${KN_COMMIT_HANDOFF_BAN}"
+readonly KN_APPROVAL_PHRASE='コミット前監査の指摘を承認'
+# 承認は AI が書けないよう、ユーザーの入力で動くフックだけが書く。指摘の ID を使うため、承認はリポジトリの外の一か所に置く。
+readonly KN_APPROVAL_DIR="${HOME}/.claude/kn-commit-audit-approvals"
+readonly KN_FINDING_ID_LENGTH=12
+readonly KN_FINDING_ID_PATTERN="[0-9a-f]{${KN_FINDING_ID_LENGTH}}"
+
+readonly KN_COMMIT_HANDOFF_BAN='コミットは、今のセッションの AI ツールから実行します。ユーザーがコマンドを頼んだときを除き、監査を通せないときも、コミットのコマンドをユーザーに渡して実行を頼まないでください。'
+readonly KN_LIMIT_REACHED_INSTRUCTION="コミット前の監査を ${KN_MAX_COMMIT_ATTEMPTS} 回通せませんでした。修正と再コミットを止め、残っている指摘と、ルールの修正を含む方針の見直しの案をユーザーに相談してください。上限の解除をユーザーに依頼するときは、残っている指摘が妥当でないことを、根拠となる条文を挙げて示してください。妥当でないことを示せない指摘があるときは、その指摘の根拠のルールの修正か、指摘への修正のしかたの見直しを提案してください。コミットを再開できるのは、ユーザーが AI ツールの入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力したあとです。${KN_COMMIT_HANDOFF_BAN}"
 
 # git と副コマンドの間に置ける -C <dir>・-c <key=value> (引数は quote を消した後に空になりうる)。
 readonly KN_GIT_GLOBAL_OPTS='([[:space:]]+-[Cc]([[:space:]]+[^[:space:]]+)?)*'
@@ -143,13 +149,15 @@ kn_write_staged_tree() (
 )
 
 readonly KN_AUDIT_RECORD_DIR_NAME="kn-commit-audit"
+# 審査の記録の名前は、記録を AI が操作できないようにするガードも参照する。
+readonly AUDITOR_STATE_FILE_NAME="kn-commit-audit-unit-state.json"
 
 # 大きい変更の監査が打ち切られないようにするため、Claude の監査のフックの制限時間 (秒) は既定の 600 秒より長くする。
 readonly KN_CLAUDE_AUDIT_TIMEOUT_SECONDS=1800
 
 readonly KN_AUDIT_APPROVAL_WAIT_MINUTES=30
 readonly KN_SECONDS_PER_MINUTE=60
-# 同時に走る監査で先に書かれた記録が、残りの監査と確認ダイアログの許可を待つ間に古くならないようにするため、記録を有効とみなす時間 (分) は Claude の監査の制限時間と許可を待つ時間の合計にする。
+# 同時に走る監査で先に書かれた記録が、残りの監査とユーザーの承認を待つ間に古くならないようにするため、記録を有効とみなす時間 (分) は Claude の監査の制限時間と許可を待つ時間の合計にする。
 readonly KN_AUDIT_RECORD_TTL_MINUTES=$(( KN_CLAUDE_AUDIT_TIMEOUT_SECONDS / KN_SECONDS_PER_MINUTE + KN_AUDIT_APPROVAL_WAIT_MINUTES ))
 
 readonly KN_AUDIT_NAMES=(machine claude)
@@ -166,28 +174,59 @@ kn_build_audit_record_path() {
   printf '%s/%s/%s-%s-%s' "$git_dir" "$KN_AUDIT_RECORD_DIR_NAME" "$audit_name" "$head_commit" "$tree"
 }
 
-# 今の HEAD とステージされている内容を、監査がコミットを通したと記録する。コミット先のリポジトリの中で呼ぶ。
+# 今の HEAD とステージされている内容を、監査がコミットを通したと記録する。コミット先のリポジトリの中で呼ぶ。引数は、監査の名前と、通した判定で使った承認の指摘の ID (なくてもよい)。
+# 承認は、コミットが通る git の pre-commit フックが消費するため、使った承認の ID を記録に書く。
 kn_record_audit_pass() {
   local audit_name="$1" tree record_path
+  shift
   tree=$(kn_write_staged_tree) || return 1
   record_path=$(kn_build_audit_record_path "$audit_name" "$tree") || return 1
   mkdir -p "$(dirname "$record_path")" || return 1
   # コミットされなかった記録が溜まり続けるのを防ぐため、有効期限を過ぎた記録を消す。
   find "$(dirname "$record_path")" -type f -mmin "+${KN_AUDIT_RECORD_TTL_MINUTES}" -delete || return 1
   : > "$record_path"
+  [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$record_path"
 }
 
-# 今の HEAD とステージされている内容について、すべての監査の記録が有効なら、記録を消費して 0 を返す。1 つでも欠けていれば、何も消費せず KN_AUDIT_RECORDS_MISSING を返す。git の操作に失敗したときは KN_AUDIT_RECORDS_UNREADABLE を返す。コミット先のリポジトリの中で呼ぶ。
+# 今の HEAD とステージされている内容について、すべての監査の記録が有効なら、記録と、記録に書かれた承認を消費して 0 を返す。1 つでも欠けていれば、何も消費せず KN_AUDIT_RECORDS_MISSING を返す。git の操作に失敗したときは KN_AUDIT_RECORDS_UNREADABLE を返す。コミット先のリポジトリの中で呼ぶ。
 kn_consume_audit_records() {
-  local tree audit_name record_path
+  local tree audit_name record_path approval_id
   local record_paths=()
+  local approval_ids=()
   tree=$(kn_write_staged_tree) || return "$KN_AUDIT_RECORDS_UNREADABLE"
   for audit_name in "${KN_AUDIT_NAMES[@]}"; do
     record_path=$(kn_build_audit_record_path "$audit_name" "$tree") || return "$KN_AUDIT_RECORDS_UNREADABLE"
     [ -n "$(find "$record_path" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ] || return "$KN_AUDIT_RECORDS_MISSING"
     record_paths+=("$record_path")
+    # 記録の内容を承認の ID として扱うため、ID の形式の行だけを読む。
+    while IFS= read -r approval_id; do
+      approval_ids+=("$approval_id")
+    done < <(grep -E "^${KN_FINDING_ID_PATTERN}\$" "$record_path")
   done
   rm -f "${record_paths[@]}"
+  for approval_id in ${approval_ids[@]+"${approval_ids[@]}"}; do
+    rm -f "${KN_APPROVAL_DIR:?}/${approval_id}"
+  done
+}
+
+# 指摘を承認するときの ID を返す。ステージ内容が変わると ID が変わるため、承認は承認したステージ内容のコミットにしか使えない。引数は、ステージ内容のツリーの ID と、指摘の内容。コミット先のリポジトリの中で呼ぶ。
+kn_build_finding_id() {
+  local tree="$1" finding="$2" git_dir
+  git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
+  printf '%s\0%s\0%s' "$git_dir" "$tree" "$finding" | shasum -a 256 | cut -c "1-${KN_FINDING_ID_LENGTH}"
+}
+
+# 指定した ID の指摘が、有効な承認を受けているなら 0 を返す。
+kn_is_finding_approved() {
+  [ -n "$(find "${KN_APPROVAL_DIR}/$1" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ]
+}
+
+# 指定した ID の指摘の承認を記録する。ユーザーの入力で動くフックだけが呼ぶ。
+kn_record_finding_approval() {
+  mkdir -p "$KN_APPROVAL_DIR" || return 1
+  # 使われなかった承認が溜まり続けるのを防ぐため、有効期限を過ぎた承認を消す。
+  find "$KN_APPROVAL_DIR" -type f -mmin "+${KN_AUDIT_RECORD_TTL_MINUTES}" -delete || return 1
+  : > "${KN_APPROVAL_DIR}/$1"
 }
 
 kn_build_attempt_count_path() {
@@ -227,4 +266,9 @@ kn_clear_commit_attempts() {
 # すべてのワークツリーのコミットの試行の回数を消す。
 kn_clear_all_commit_attempts() {
   rm -f "${KN_COMMIT_ATTEMPT_DIR:?}"/*
+}
+
+# ユーザーが入力した文を標準入力の JSON から取り出し、前後の空白を除いて返す。Claude Code と Codex の UserPromptSubmit は、どちらも prompt に入力を渡す。ツールの入力の形が変わるときは、この関数だけを直す。
+kn_read_user_prompt() {
+  jq -r '.prompt | gsub("^\\s+|\\s+$"; "")'
 }

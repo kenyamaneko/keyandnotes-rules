@@ -16,7 +16,7 @@ fail() {
 # shellcheck source=/dev/null
 source "$COMMON_LIB" || { printf '⚠️  release-attempt-limit: 共有ロジック (%s) を読み込めない。\n' "$COMMON_LIB" >&2; exit 1; }
 
-prompt=$(jq -r '.prompt | gsub("^\\s+|\\s+$"; "")') || fail '入力の JSON を読めない。'
+prompt=$(kn_read_user_prompt) || fail '入力の JSON を読めない。'
 [ "$prompt" = "$KN_LIMIT_RELEASE_PHRASE" ] || exit 0
 
 kn_clear_all_commit_attempts || fail "試行の回数の記録 (${KN_COMMIT_ATTEMPT_DIR}) を消せないため、上限を解除できない。"

@@ -3,9 +3,9 @@
 #
 # 違反の分類と exit コントラクト (Claude Code hook 規約):
 # - HARD 違反あり  → exit 2。stderr を worker に返して commit をブロックする
-# - SOFT 違反のみ  → permissionDecision=ask を stdout に返し、user に許否を委ねる
+# - SOFT 違反のみ  → ユーザーが承認した違反だけなら通し、承認されていない違反があれば exit 2 で commit をブロックする。承認は、ユーザーの入力で動くフックだけが記録する
 # - 違反なし / 対象外 → exit 0
-# - 違反なし / SOFT 違反のみ (コミットを通す判定) → ステージ内容を監査の記録に残す。git の pre-commit フックが、この記録のないコミットを止める
+# - 違反なし / 承認済みの SOFT 違反のみ (コミットを通す判定) → ステージ内容を監査の記録に残す。git の pre-commit フックが、この記録のないコミットを止める
 # - 監査不能 (入力欠落 / JSON parse 失敗) → exit 2 で fail-closed
 
 set -uo pipefail
@@ -21,7 +21,7 @@ fail_closed() {
 }
 
 record_pass() {
-  kn_record_audit_pass machine || fail_closed '監査の記録を書けない。'
+  kn_record_audit_pass machine "$@" || fail_closed '監査の記録を書けない。'
 }
 
 # shellcheck source=/dev/null
@@ -160,20 +160,29 @@ if [ "$hard_n" -gt 0 ]; then
   exit 2
 fi
 
-# SOFT のみなら ask でユーザーに判断を委ねる。許可されるとコミットが走るため、記録を先に残す。
-record_pass
-reason=$(
-  printf '機械検出した SOFT 違反 %d 件:\n' "$soft_n"
-  for v in "${soft_violations[@]}"; do
-    printf '  - %s\n' "$v"
+staged_tree=$(kn_write_staged_tree) || fail_closed 'ステージ内容のツリーを作れない。'
+approved_ids=()
+unapproved_lines=()
+for v in "${soft_violations[@]}"; do
+  finding_id=$(kn_build_finding_id "$staged_tree" "$v") || fail_closed '指摘の ID を作れない。'
+  if kn_is_finding_approved "$finding_id"; then
+    approved_ids+=("$finding_id")
+  else
+    unapproved_lines+=("[承認 ID: ${finding_id}] ${v}")
+  fi
+done
+
+if [ "${#unapproved_lines[@]}" -eq 0 ]; then
+  record_pass "${approved_ids[@]}"
+  exit 0
+fi
+
+{
+  printf '\n❌ pre-commit-machine-audit: 承認されていない SOFT 違反 %d 件を検出 (target: %s)\n' "${#unapproved_lines[@]}" "$target_cwd"
+  for line in "${unapproved_lines[@]}"; do
+    printf '  - %s\n' "$line"
   done
-  printf '\n意図的な編集 (ユーザーによる手動修正等) なら許可、想定外なら拒否してください。'
-)
-jq -nc --arg r "$reason" '{
-  hookSpecificOutput: {
-    hookEventName: "PreToolUse",
-    permissionDecision: "ask",
-    permissionDecisionReason: $r
-  }
-}'
-exit 0
+  printf '\nユーザーに違反を示し、意図した編集 (ユーザーによる手動修正等) かを聞いてください。承認するときは、ユーザーが AI ツールの入力欄に「%s」に続けて承認する違反の承認 ID を空白で区切って入力します。AI が承認を記録することはできません。承認が済むまで再コミットしないでください。\n' "$KN_APPROVAL_PHRASE"
+  printf '%s\n' "$KN_COMMIT_HANDOFF_BAN"
+} >&2
+exit 2
