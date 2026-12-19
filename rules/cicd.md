@@ -44,14 +44,12 @@ paths:
 - iOS 向けのビルドとテストは、CI で実行せず、ローカルだけで実行する
   - なぜ: 時間がかかり、コストが跳ね上がるため
 - コスト削減と CI パイプライン実行時間短縮のため push / pull_request トリガーの workflow は、ドキュメントのみの変更ではテスト・ビルドを実行しない。
+  - テスト・ビルドを省くかは、変更したファイルのパスで判定する
   - required status check を使わない workflow の場合
     - paths-ignore を設定し、ドキュメント修正のみの PR をテストなしでマージできる
   - required status check を使う workflow の場合
     - paths-ignore は使わない (トリガー自体が止まり、check 未報告のまま PR がマージ不可になるため)。
     - 代わりに変更判定ジョブを置き、パイプライン実行不要の差分なら後続 job を needs + if でスキップする。スキップは required check の合格扱いになるため、ドキュメント修正のみの PR をテストなしでマージできる
-- push / pull_request トリガーの workflow は、コメントだけが変わった差分では、テスト・ビルドを実行しない
-  - コメントだけが変わった差分とは、コメントを取り除いた変更前後のソースが一致する差分を指す
-  - ビルド・lint・カバレッジの挙動を指示するコメント (例: `// eslint-disable`) は、コメントに含めない
 - paths フィルタは、変更ファイルに応じてジョブの要否を判定できない workflow には適用しない
   - workflow_dispatch / schedule / workflow_call のみの workflow (変更ファイルの概念がないため)
   - push イベントで tags のみ指定し branches を指定しない workflow (GitHub Actions が評価しないため)
