@@ -326,8 +326,7 @@ run_auditor() {
     resume_args=(--resume "$resume_id")
     restart_hint=" 最初から審査し直すには、ユーザーに ${state_file} の削除を依頼してください。"
   fi
-  # 親のフックが監査の出力を報告の雛形でないとして差し戻すのを防ぐため、フックを切る。
-  # メインセッションの設定で監査の Claude のモデル・推論の強さ・advisor・MCP コネクタが変わらないようにするため、設定ファイルと MCP サーバーを読み込ませない。
+  # メインセッションの設定で監査の Claude のモデル・推論の強さ・advisor・MCP コネクタ・フックが変わらないようにするため、設定ファイルと MCP サーバーを読み込ませない。
   # 推論の強さは親から引き継いだ環境変数がコマンドの指定より優先されるため、環境変数で指定する。
   printf '%s' "$prompt" | (cd "$AUDITOR_WORK_DIR" && unset GIT_INDEX_FILE && CLAUDE_CODE_EFFORT_LEVEL="$AUDITOR_EFFORT" CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 exec claude -p \
     --model "$AUDITOR_MODEL" \
