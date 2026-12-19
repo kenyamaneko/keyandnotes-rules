@@ -102,6 +102,12 @@ printf 'ルールのリンクを作った: %s\n' "$rule_links_dir"
 link_skills() {
   local skills_dir="$1" skill link
   mkdir -p "$skills_dir"
+  # 削除や改名をしたスキルのリンクを残さないため、このリポジトリのスキルを指していて指す先が無いリンクを消す。
+  for link in "$skills_dir"/*; do
+    if [ -L "$link" ] && [ ! -e "$link" ] && [[ "$(readlink "$link")" == "${rules_dir}/skills/"* ]]; then
+      rm "$link"
+    fi
+  done
   for skill in "$rules_dir"/skills/*/; do
     link="${skills_dir}/$(basename "$skill")"
     # 同じ名前の利用者のスキルを壊さないため、リンクでないものがあるときは中止する。
