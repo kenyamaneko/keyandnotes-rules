@@ -14,9 +14,15 @@ SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly SHARED_REPO_DIR
 readonly COMMON_LIB="${SHARED_REPO_DIR}/scripts/commit-audit/claude-audit-common.sh"
 
+repo_name=""
+
 fail_closed() {
-  # 共有ロジックを読み込めないときもこの関数で止めるため、指示が未定義でも出力できるようにする。
-  printf '⚠️  pre-commit-machine-audit: %s 監査不能のため fail-safe で commit ブロック。表示した原因を解消してから、もう一度コミットしてください。%s\n' "$1" "${KN_COMMIT_HANDOFF_BAN-}" >&2
+  # 共有ロジックを読み込めないときもこの関数で止めるため、ログの関数と指示が未定義でも出力できるようにする。
+  if declare -F kn_append_audit_log_line >/dev/null; then
+    kn_append_audit_log_line "$repo_name" "機械の監査: 監査基盤の障害: $1" \
+      || printf '⚠️  pre-commit-machine-audit: 監査ログ (%s) を書けない。\n' "$KN_AUDIT_LOG_FILE" >&2
+  fi
+  printf '⚠️  pre-commit-machine-audit: %s 監査不能のため fail-safe で commit ブロック。%s%s\n' "$1" "${KN_AUDIT_FAILURE_INSTRUCTION-}" "${KN_COMMIT_HANDOFF_BAN-}" >&2
   exit 2
 }
 
@@ -33,6 +39,7 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null) || f
 
 exec_cmd=$(kn_extract_exec_cmd "$cmd")
 kn_is_commit_command "$exec_cmd" || exit 0
+tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
 
 target_cwd=$(kn_resolve_commit_dir "$cmd" "$input")
 cd "$target_cwd" 2>/dev/null || exit 0
@@ -41,7 +48,8 @@ kn_move_to_repo_toplevel 2>/dev/null || fail_closed "commit 先 (${target_cwd}) 
 
 [ -f "$REPOS_CONFIG_FILE" ] || fail_closed "全リポジトリの設定 (${REPOS_CONFIG_FILE}) が見つからない。"
 repos_config=$(kn_load_repos_config "$REPOS_CONFIG_FILE") || fail_closed "$repos_config"
-kn_is_audit_target "$repos_config" "$(kn_repo_name "$PWD")" || exit 0
+repo_name=$(kn_repo_name "$PWD")
+kn_is_audit_target "$repos_config" "$repo_name" || exit 0
 
 staged=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" 2>/dev/null)
 if [ -z "$staged" ]; then
@@ -142,6 +150,11 @@ fi
 
 # HARD があれば block する (SOFT も併せて表示)。
 if [ "$hard_n" -gt 0 ]; then
+  staged_tree=$(kn_write_staged_tree) || fail_closed 'ステージ内容のツリーを作れない。'
+  commit_attempts=$(kn_count_rejected_commit "$tool_use_id" "$(git rev-parse --verify --quiet HEAD)" "$staged_tree") \
+    || fail_closed "コミットの試行の回数を記録 (${KN_COMMIT_ATTEMPT_DIR}) に書けない。"
+  kn_append_audit_log_line "$repo_name" "機械の監査: ルール違反で拒否 / HARD ${hard_n} 件 / 試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS}" \
+    || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
   {
     printf '\n❌ pre-commit-machine-audit: HARD 違反 %d 件 / SOFT 違反 %d 件を検出 (target: %s)\n\n' "$hard_n" "$soft_n" "$target_cwd"
     printf '[HARD] commit ブロック対象:\n'
@@ -155,7 +168,12 @@ if [ "$hard_n" -gt 0 ]; then
       done
     fi
     printf '\n意味解釈が必要なルールは本 hook 対象外。pre-commit-claude-audit.sh で別途確認される。\n'
-    printf '%s\n' "$KN_COMMIT_HANDOFF_BAN"
+    printf 'コミットの試行: %s/%s\n' "$commit_attempts" "$KN_MAX_COMMIT_ATTEMPTS"
+    if [ "$commit_attempts" -ge "$KN_MAX_COMMIT_ATTEMPTS" ]; then
+      printf '%s\n' "$KN_LIMIT_REACHED_INSTRUCTION"
+    else
+      printf '%s\n' "$KN_COMMIT_HANDOFF_BAN"
+    fi
   } >&2
   exit 2
 fi

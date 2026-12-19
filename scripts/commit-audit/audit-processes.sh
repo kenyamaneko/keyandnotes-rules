@@ -1,19 +1,10 @@
 #!/usr/bin/env bash
-# pre-commit-claude-audit.sh から読み込まれる。監査を並列に動かすための、ファイルのロック・マシン全体の実行枠の取得・監査のプロセスの終了を置く。
+# pre-commit-claude-audit.sh から読み込まれる。監査を並列に動かすための、マシン全体の実行枠の取得・監査のプロセスの終了を置く。
 
 # 常駐サーバーを置かずに、監査のプロセスがどう終わっても実行枠が空くようにするため、実行枠はプロセスの終了で外れるファイルのロックで表す。
 readonly KN_AUDIT_SLOT_DIR="${HOME}/.claude/kn-commit-audit-slots"
 readonly KN_SLOT_RETRY_SECONDS=1
 readonly KN_PROCESS_STOP_GRACE_SECONDS=0.5
-
-# 開いているファイルディスクリプタを排他ロックする。引数は、番号と、ほかが持っているときに待つ (wait) か待たない (try) か。ロックできたら 0、待たずにロックできなければ 1、失敗したら 2 を返す。
-kn_lock_fd() {
-  perl -e 'use Fcntl qw(:flock);
-    my ($fd, $mode) = @ARGV;
-    open(my $handle, ">&=", $fd) or exit 2;
-    flock($handle, $mode eq "try" ? LOCK_EX | LOCK_NB : LOCK_EX) and exit 0;
-    exit($!{EWOULDBLOCK} ? 1 : 2);' "$1" "$2"
-}
 
 # 実行枠を 1 つ取り、ファイルディスクリプタ 9 で持つ。監査の Claude は 9 を引き継ぐため、監査の Claude が終わるまで実行枠は空かない。
 # 引数は、同時実行数の上限と、監査を呼んだプロセスの ID。実行枠を取れないまま、呼んだプロセスが無くなるか失敗したら 1 を返す。
