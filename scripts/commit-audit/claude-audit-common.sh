@@ -334,7 +334,8 @@ kn_parse_approval_selection() {
       seq 1 "$total"
       return 0
     fi
-    if ! [[ "$word" =~ ^[1-9][0-9]*$ ]] || [ "$word" -gt "$total" ]; then
+    # 大きすぎる数は数の比較がエラーになって承認の番号として通るため、先に桁数で拒否する。
+    if ! [[ "$word" =~ ^[1-9][0-9]*$ ]] || [ "${#word}" -gt "${#total}" ] || [ "$word" -gt "$total" ]; then
       printf '「%s」は、承認待ちの指摘の番号 (1 から %d) ではありません。' "$word" "$total"
       return 1
     fi
