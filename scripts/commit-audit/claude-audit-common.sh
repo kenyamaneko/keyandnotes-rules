@@ -293,18 +293,54 @@ kn_build_pending_path() {
   printf '%s/%s' "$KN_PENDING_DIR" "$1"
 }
 
+# セッションの承認待ちの指摘の一覧が、有効期限内なら 0 を返す。引数は、セッションのキー。
+kn_is_pending_list_current() {
+  [ -n "$(find "$(kn_build_pending_path "$1")" -mmin "-${KN_AUDIT_RECORD_TTL_MINUTES}" 2>/dev/null)" ]
+}
+
+# 一覧の確認と書き換え・削除の間に、別の監査が一覧を書き換えないようにするため、一覧のロックをファイルディスクリプタ 5 で持つ。ロックはプロセスの終了で外れるため、サブシェルの中で呼ぶ。
+kn_lock_pending_findings() {
+  mkdir -p "$KN_PENDING_DIR" || return 1
+  exec 5> "${KN_PENDING_DIR}.lock" || return 1
+  kn_lock_fd 5 wait
+}
+
+# セッションの承認待ちの指摘の一覧を、今のワークツリーと別のワークツリーが持っていれば、その場所を返す。持つワークツリーが無ければ何も返さない。一覧が読めなければ 1 を返す。
+# 一覧は、有効期限が過ぎるか持つワークツリーが削除されるまで、書いたワークツリーが持つ。引数は、セッションのキー。コミット先のリポジトリの中で呼ぶ。
+kn_find_pending_holder() {
+  local pending_path git_dir holder_git_dir
+  kn_is_pending_list_current "$1" || return 0
+  pending_path=$(kn_build_pending_path "$1")
+  git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
+  holder_git_dir=$(jq -er '.git_dir' "$pending_path") || return 1
+  # 削除されたワークツリーの指摘は承認してコミットできないため、持つワークツリーとみなさない。
+  [ "$holder_git_dir" != "$git_dir" ] && [ -d "$holder_git_dir" ] || return 0
+  jq -er '.worktree' "$pending_path"
+}
+
 # ユーザーの承認を待つ指摘に 1 からの番号を振り、セッションの承認待ちの指摘の一覧を書き換える。前の一覧の番号は残さない。
 # 引数は、セッションのキー・HEAD・ステージ内容のツリーの ID・指摘の一覧 (指摘の ID と 1 行の説明を並べた JSON)。コミット先のリポジトリの中で呼ぶ。
 kn_write_pending_findings() {
-  local session_key="$1" head_commit="$2" tree="$3" entries="$4" git_dir writing_path
+  local session_key="$1" head_commit="$2" tree="$3" entries="$4" git_dir worktree writing_path
   git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
+  worktree=$(git rev-parse --show-toplevel) || return 1
   mkdir -p "$KN_PENDING_DIR" || return 1
   # 承認を記録するフックが書きかけの一覧を読まないようにするため、別のファイルに書いてから置き換える。
   writing_path=$(mktemp "${KN_PENDING_DIR}/writing-XXXXXX") || return 1
-  jq -nc --arg git_dir "$git_dir" --arg head "$head_commit" --arg tree "$tree" --argjson entries "$entries" \
-    '{git_dir: $git_dir, head: $head, tree: $tree, entries: ($entries | to_entries | map(.value + {number: (.key + 1)}))}' \
+  jq -nc --arg git_dir "$git_dir" --arg worktree "$worktree" --arg head "$head_commit" --arg tree "$tree" --argjson entries "$entries" \
+    '{git_dir: $git_dir, worktree: $worktree, head: $head, tree: $tree, entries: ($entries | to_entries | map(.value + {number: (.key + 1)}))}' \
     > "$writing_path" && mv "$writing_path" "$(kn_build_pending_path "$session_key")"
 }
+
+# 監査が通ったワークツリーの承認待ちの指摘の一覧を消し、ほかのワークツリーが一覧を書けるようにする。引数は、セッションのキー。コミット先のリポジトリの中で呼ぶ。
+kn_release_pending_findings() (
+  git_dir=$(git rev-parse --path-format=absolute --git-dir) || exit 1
+  pending_path=$(kn_build_pending_path "$1")
+  [ -e "$pending_path" ] || exit 0
+  kn_lock_pending_findings || exit 1
+  holder_git_dir=$(jq -er '.git_dir' "$pending_path") || exit 1
+  [ "$holder_git_dir" != "$git_dir" ] || rm -f "$pending_path"
+)
 
 # セッションの承認待ちの指摘を、番号と 1 行の説明で 1 行ずつ返す。引数は、セッションのキー。
 kn_format_pending_findings() {

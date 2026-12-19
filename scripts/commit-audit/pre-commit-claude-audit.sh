@@ -740,6 +740,7 @@ verify_commit_target() {
 record_pass() {
   verify_commit_target
   kn_record_audit_pass "$@" || fail_closed '監査の記録を書けない。'
+  kn_release_pending_findings "$session_key" || fail_closed "承認待ちの指摘の一覧 (${KN_PENDING_DIR}) を消せない。"
 }
 
 # 引数は、ツールに返す判定 (deny)、理由、ログに書く判定 (省略すると、ツールに返す判定と同じ)。
@@ -1025,8 +1026,29 @@ if [ "$autofix_count" -gt 0 ]; then
 fi
 
 # ユーザーに示した指摘の番号と、承認される指摘を一致させるため、承認を求める指摘だけに番号を振る。
-kn_write_pending_findings "$session_key" "$head_commit" "$staged_tree" "$pending_entries" \
-  || fail_closed "承認待ちの指摘の一覧 (${KN_PENDING_DIR}) に書けない。"
+# ユーザーが見た指摘と別の指摘が承認されないようにするため、ほかのワークツリーが持つ一覧は書き換えない。
+pending_holder=$(
+  kn_lock_pending_findings || exit 1
+  holder=$(kn_find_pending_holder "$session_key") || exit 1
+  if [ -n "$holder" ]; then
+    printf '%s' "$holder"
+  else
+    kn_write_pending_findings "$session_key" "$head_commit" "$staged_tree" "$pending_entries"
+  fi
+) || fail_closed "承認待ちの指摘の一覧 (${KN_PENDING_DIR}) に書けない。"
+if [ -n "$pending_holder" ]; then
+  reason=$(
+    printf '試行 %d/%d。確認が要る指摘 %d 件を検出 (全文: %s)。別のワークツリー (%s) の指摘がユーザーの承認を待っているため、このワークツリーの指摘は、まだ承認を受け付けません。次のとおりにしてください。\n' \
+      "$commit_attempts" "$KN_MAX_COMMIT_ATTEMPTS" "$unapproved_count" "$KN_AUDIT_LOG_FILE" "$pending_holder"
+    printf -- '- このワークツリーの指摘は、まだ承認できないことを添えてユーザーに示す。承認の入力は頼まない。\n- 「%s」の入力は別のワークツリーの指摘の承認になると、ユーザーに伝える。\n- 別のワークツリーのコミットが通るか、その指摘を出してから %d 分たったあとに、このワークツリーをもう一度コミットする。それまで再コミットしない。\n\n' \
+      "$KN_APPROVAL_PHRASE" "$KN_AUDIT_RECORD_TTL_MINUTES"
+    printf '%s' "$pending_json" | format_finding_summary
+    printf '\n'
+    printf '%s' "$pending_json" | format_findings
+    printf '\n\n%s' "$(describe_next_action '')"
+  )
+  emit_decision "deny" "$reason"
+fi
 unapproved_findings=$(printf '%s' "$pending_json" | jq -c 'to_entries | map(.value + {number: (.key + 1)})') || fail_closed '指摘に番号を振れない。'
 reason=$(
   printf '試行 %d/%d。確認が要る指摘を検出 (全文: %s)。コミットは、ユーザーが承認した指摘だけを通します。\n%s\n\n' \
