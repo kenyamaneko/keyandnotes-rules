@@ -31,7 +31,6 @@ registered=$(jq \
   --arg dir "${scripts_dir}/" \
   --arg remind "${scripts_dir}/rules-control/remind-rules-reread.sh" \
   --arg guard "${scripts_dir}/rules-control/guard-rules-edit.sh" \
-  --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
   --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
   --arg resume "${scripts_dir}/commit-audit/resume-audit-on-input.sh" \
   --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
@@ -43,7 +42,7 @@ registered=$(jq \
   | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $resume}, {type: "command", command: $approve}]})
   | register("PreToolUse"; {matcher: "Edit|Write", hooks: [{type: "command", command: $guard}]})
   | register("PreToolUse"; {matcher: "Bash|Edit|Write|CronCreate|ScheduleWakeup|SendMessage", hooks: [{type: "command", command: $record_guard}]})
-  | register("PreToolUse"; {matcher: "Bash", hooks: [{type: "command", command: $machine_audit}, {type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
+  | register("PreToolUse"; {matcher: "Bash", hooks: [{type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
 ' "$settings_file")
 
 printf '%s\n' "$registered" > "$settings_file"
@@ -59,7 +58,6 @@ mkdir -p "$codex_dir"
 [ -f "$codex_hooks_file" ] || printf '{}\n' > "$codex_hooks_file"
 codex_registered=$(jq \
   --arg dir "${scripts_dir}/" \
-  --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
   --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
   --arg resume "${scripts_dir}/commit-audit/resume-audit-on-input.sh" \
   --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
@@ -69,7 +67,7 @@ codex_registered=$(jq \
   unregister_own($dir)
   | register("UserPromptSubmit"; {hooks: [{type: "command", command: $resume}, {type: "command", command: $approve}]})
   | register("PreToolUse"; {matcher: "^(Bash|apply_patch)$", hooks: [{type: "command", command: $record_guard}]})
-  | register("PreToolUse"; {matcher: "^Bash$", hooks: [{type: "command", command: $machine_audit}, {type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
+  | register("PreToolUse"; {matcher: "^Bash$", hooks: [{type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
 ' "$codex_hooks_file")
 printf '%s\n' "$codex_registered" > "$codex_hooks_file"
 printf 'Codex のフックを登録した: %s\n' "$codex_hooks_file"

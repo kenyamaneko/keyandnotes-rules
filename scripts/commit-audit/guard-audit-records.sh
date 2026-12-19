@@ -35,7 +35,7 @@ approval_dir_name=$(basename "$KN_APPROVAL_DIR")
 pending_dir_name=$(basename "$KN_PENDING_DIR")
 resume_grant_dir_name=$(basename "$KN_RESUME_GRANT_DIR")
 readonly RECORD_DIR_PATTERN="${KN_AUDIT_RECORD_DIR_NAME}([^-[:alnum:]_]|\$)"
-readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|write_commit_attempts|count_rejected_commit|bind_limited_attempts_to_session|resume_limited_attempts|resume_granted_attempts|issue_resume_grant|revoke_resume_grants)|kn_record_audit_pass|kn_record_finding_approval|kn_register_pending_finding'
+readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|write_commit_attempts|count_rejected_commit|bind_limited_attempts_to_session|resume_limited_attempts|resume_granted_attempts|issue_resume_grant|revoke_resume_grants)|kn_record_audit_pass|kn_record_finding_approval|kn_write_pending_findings|kn_release_pending_findings'
 readonly PIPED_INPUT_SCRIPT_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*(resume-audit-on-input|record-finding-approval)\.sh'
 readonly REDIRECTED_INPUT_SCRIPT_PATTERN='(resume-audit-on-input|record-finding-approval)\.sh["'\'']?[[:space:]]*<'
 

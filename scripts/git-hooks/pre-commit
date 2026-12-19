@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI ツール (Claude Code・Codex) から実行された git commit が、コミット前の監査 (pre-commit-machine-audit.sh・pre-commit-claude-audit.sh) を通ったものかを確かめる。
+# AI ツール (Claude Code・Codex) から実行された git commit が、コミット前の監査 (pre-commit-claude-audit.sh) を通ったものかを確かめる。
 # 監査は Bash の素の git commit にしか反応しないため、スクリプトの中から呼ぶ git commit はここで止める。
 # 人間の手動のコミットは監査の対象外のため、AI ツールから実行されていないときは何もしない。AI ツールから実行されたかは、各ツールの設定が AI のコマンドにだけ設定する環境変数 (KN_AI_AGENT) で見分ける。
 
