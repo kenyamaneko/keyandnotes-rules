@@ -21,7 +21,7 @@ attempt_dir_name=$(basename "$KN_COMMIT_ATTEMPT_DIR")
 approval_dir_name=$(basename "$KN_APPROVAL_DIR")
 pending_dir_name=$(basename "$KN_PENDING_DIR")
 readonly RECORD_DIR_PATTERN="${KN_AUDIT_RECORD_DIR_NAME}([^-[:alnum:]_]|\$)"
-readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|clear_limited_commit_attempts|count_rejected_commit)|kn_record_audit_pass|kn_record_finding_approval|kn_register_pending_finding'
+readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|clear_limited_commit_attempts|count_rejected_commit)|kn_record_audit_pass|kn_record_finding_approval|kn_write_pending_findings'
 readonly PIPED_INPUT_SCRIPT_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*(release-attempt-limit|record-finding-approval)\.sh'
 readonly REDIRECTED_INPUT_SCRIPT_PATTERN='(release-attempt-limit|record-finding-approval)\.sh["'\'']?[[:space:]]*<'
 

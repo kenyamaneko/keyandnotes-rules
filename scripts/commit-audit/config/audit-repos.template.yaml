@@ -1,4 +1,4 @@
-# コミット前の監査 (pre-commit-claude-audit.sh・pre-commit-machine-audit.sh) が、監査するリポジトリとして読むファイルの雛形。
+# コミット前の監査 (pre-commit-claude-audit.sh) が、監査するリポジトリとして読むファイルの雛形。
 # このファイルを同じディレクトリに audit-repos.yaml という名前でコピーし、自分のリポジトリに合わせて書き換える。
 # コピーした audit-repos.yaml は git で管理しない。
 #
