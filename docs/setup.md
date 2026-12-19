@@ -1,12 +1,13 @@
 # セットアップ
 
-このリポジトリのフック、条件付きで読み込むルールとスキル、Codex の指示ファイル、コミット前の監査を使えるようにする。
+このリポジトリのフック、条件付きで読み込むルールとスキル、Codex の指示ファイルとルール編集の承認、コミット前の監査を使えるようにする。
 
 ## 前提条件
 
 - このリポジトリをクローンしてある
 - git、make、jq、ruby、python3、perl、Claude Code の `claude` コマンドが使える
 - Codex を使うときは、Codex の `codex` コマンドが使える
+- Codex の権限プロファイルを使うときは、Codex 0.179.0 以降を使う
 
 ## 注意書き
 
@@ -81,6 +82,47 @@
    ```
 
    - 想定結果: `1` と表示される
+
+## Codex のルール編集の承認
+
+管理対象リポジトリごとに、Codex の権限プロファイルを使って `rules` フォルダを読み取り専用にする。ファイル編集やシェルのコマンドが書き込み権限を要するときは、ユーザーが承認する。
+
+- `git pull` などの Git の操作で `rules` フォルダの内容が変わるときも承認が要る
+- 利用者やプロジェクトの Codex 設定に `sandbox_mode` や `sandbox_workspace_write` があるときは、権限プロファイルに移行する。詳しくは [Codex の権限プロファイル](https://developers.openai.com/codex/permissions) を参照する
+- `rules` フォルダを含む書き込み権限の承認は、対象の操作を確認し、操作ごとに行う
+- ワークツリーで作業するときは、そのワークツリーを Codex のワークスペースのルートにする。権限プロファイルはワークスペースのルートを基準に適用される
+
+1. ターミナルで、管理対象リポジトリのルートに移動する。置き換える値は、そのリポジトリの `git clone` を実行したフォルダの中にある、リポジトリ名のフォルダの場所である。
+
+   ```sh
+   cd {{管理対象リポジトリのフォルダの場所}}
+   ```
+
+   - 想定結果: 何も表示されない
+2. 管理対象リポジトリに `.codex/config.toml` があるかを確認する。
+
+   ```sh
+   ls -l .codex/config.toml
+   ```
+
+   - 想定結果: ファイルの情報が表示されるか、ファイルが無いというエラーが表示される
+3. 管理対象リポジトリの Codex 設定に権限プロファイルを設定する。
+
+   - `.codex/config.toml` が無いときは、次のコマンドを実行する。
+
+     ```sh
+     mkdir -p .codex
+     cp -n ~/.keyandnotes-rules/.codex/config.toml .codex/config.toml
+     ```
+
+   - `.codex/config.toml` があるときは、そのファイルと `~/.keyandnotes-rules/.codex/config.toml` をエディタで開く。共通設定の `default_permissions`・`approval_policy`・`approvals_reviewer` を、管理対象リポジトリの設定の最初のテーブルより前に書く。同名の設定があれば値を置き換える。共通設定の `permissions.keyandnotes` と `permissions.keyandnotes.filesystem.":workspace_roots"` のテーブルを転記し、既に同名のテーブルがあれば内容を置き換える。ファイルを保存する。
+   - 想定結果: `.codex/config.toml` に `keyandnotes` の権限プロファイルと、ユーザーが承認する設定がある (このリポジトリには登録済み)
+4. 管理対象リポジトリのルートを作業フォルダにして、Codex の新しいセッションを始める。プロジェクトの設定を読み込むため、プロジェクトを信頼する。
+
+   - 想定結果: 新しいセッションが始まる
+5. Codex の権限の選択欄で `Custom (config.toml)` を選ぶ。CLI では `/permissions` で `keyandnotes` の権限プロファイルを確認する。
+
+   - 想定結果: `keyandnotes` の権限プロファイルを使い、承認者がユーザーになる
 
 ## コミット前の監査の対象リポジトリ
 
