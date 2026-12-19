@@ -23,7 +23,7 @@
     {
       "id": "test_design",
       "name": "テスト設計",
-      "scope": "テストの対象、種別、観点の選定。テストやテストのケースが足りないという違反は、根拠が監査参考ルールにあっても返す"
+      "scope": "テストの対象、分類、作る範囲の選定。テストやテストのケースが足りないという違反は、根拠が監査参考ルールにあっても返す"
     },
     {
       "id": "test_impl",
@@ -101,21 +101,21 @@
       "split_level": 3,
       "sections": {
         "基本方針": "test_impl",
-        "テストの種別": "test_design",
+        "テストの分類": "test_design",
+        "実行範囲": "test_impl",
         "大原則": "test_impl",
-        "ロジックのテスト": "test_design",
+        "テストを作る範囲": "test_design",
         "乱数の扱い": "test_impl",
         "アンチパターン": "test_impl",
         "テストの命名": "test_impl",
         "ケースの書き方": "test_impl",
         "機能の分類": "test_impl",
-        "ケースに付ける観点": "test_design",
         "テストケースカタログの生成": "test_impl",
         "入口と結果の確認": "test_impl",
-        "異常系からの回復": "test_design",
+        "保護テストの確かめ方": "test_impl",
+        "復旧テストの確かめ方": "test_design",
         "接続先が使えない環境での扱い": "test_impl",
         "複数の作業が同時に実行するテスト": "test_impl",
-        "E2Eテストとシナリオテストの実行環境": "test_impl",
         "シナリオテスト": "test_impl",
         "GUI (画面) のテスト": "test_impl"
       }
@@ -157,6 +157,7 @@
     },
     "test_design": {
       "testing.md": [
+        "実行範囲",
         "大原則",
         "シナリオテスト",
         "GUI (画面) のテスト"
@@ -164,10 +165,9 @@
     },
     "test_impl": {
       "testing.md": [
-        "テストの種別",
-        "ロジックのテスト",
-        "ケースに付ける観点",
-        "異常系からの回復"
+        "テストの分類",
+        "テストを作る範囲",
+        "復旧テストの確かめ方"
       ],
       "test-selection.md": "all",
       "documentation.md": [
