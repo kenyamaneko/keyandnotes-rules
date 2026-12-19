@@ -24,7 +24,13 @@ readonly RECORD_FUNCTION_PATTERN='kn_(clear|clear_all|save)_commit_attempts|kn_r
 readonly PIPED_INPUT_SCRIPT_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*(release-attempt-limit|record-finding-approval)\.sh'
 readonly REDIRECTED_INPUT_SCRIPT_PATTERN='(release-attempt-limit|record-finding-approval)\.sh["'\'']?[[:space:]]*<'
 
-target=$(jq -er '.tool_input | .command // .file_path') || reject '入力の JSON からコマンドかファイルの場所を読めないため、操作を確かめられない。'
+# Codex の apply_patch は、tool_input.command にパッチの本文を渡す。パッチの文脈の行に記録の名前が書かれていても、記録を操作しないため、編集するファイルの場所の行だけを見る。
+target=$(jq -er '
+  .tool_input as $input
+  | if .tool_name == "apply_patch"
+    then $input.command | split("\n") | map(select(test("^\\*\\*\\* (Add File|Update File|Delete File|Move to): "))) | join("\n")
+    else $input.command // $input.file_path end') \
+  || reject '入力の JSON からコマンドかファイルの場所を読めないため、操作を確かめられない。'
 # パイプで渡すと、長いコマンドでは grep が先に終わって一致が失敗扱いになるため、ヒアストリングで渡す。
 grep -qE \
   -e "$attempt_dir_name" \

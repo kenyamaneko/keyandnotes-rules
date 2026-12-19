@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # git commit 直前に、機械で判定できるルール違反を検出する。意味解釈が要るルールは pre-commit-claude-audit.sh が担当する。
 #
-# 違反の分類と exit コントラクト (Claude Code hook 規約):
+# 違反の分類と exit コントラクト (フックの規約。Claude Code と Codex で共通):
 # - HARD 違反あり  → exit 2。stderr を worker に返して commit をブロックする
 # - SOFT 違反のみ  → ユーザーが承認した違反だけなら通し、承認されていない違反があれば exit 2 で commit をブロックする。承認は、ユーザーの入力で動くフックだけが記録する
 # - 違反なし / 対象外 → exit 0

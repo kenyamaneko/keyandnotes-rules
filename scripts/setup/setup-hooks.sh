@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# このリポジトリのフックを Claude Code の設定ファイル (既定は ~/.claude/settings.json) に登録し、パス指定付きのルールとスキルのリンクを設定ファイルと同じフォルダに作り、git のフックの置き場を設定する。
+# このリポジトリのフックを Claude Code の設定ファイル (既定は ~/.claude/settings.json) と Codex のフックの設定ファイルに登録し、パス指定付きのルールとスキルのリンクを Claude Code の設定ファイルと同じフォルダに作り、git のフックの置き場を設定する。
 
 set -euo pipefail
 
@@ -16,7 +16,16 @@ settings_file="${1:-$DEFAULT_SETTINGS_FILE}"
 mkdir -p "$(dirname "$settings_file")"
 [ -f "$settings_file" ] || printf '{}\n' > "$settings_file"
 
-# スクリプトの変更を取り込めるよう、2 回目以降の実行では上書きする。
+# 2 回目以降の実行ではスクリプトの変更を取り込めるよう、このリポジトリのフックを消してから登録し直す。
+readonly HOOKS_JQ_DEFINITIONS='
+  def register($event; $entry):
+    .hooks[$event] = ((.hooks[$event] // []) + [$entry]);
+  def unregister_own($dir):
+    .hooks = (
+      (.hooks // {})
+      | map_values(map(.hooks |= map(select((.command // "") | startswith($dir) | not))) | map(select(.hooks | length > 0)))
+      | with_entries(select(.value | length > 0)));'
+
 registered=$(jq \
   --arg dir "${scripts_dir}/" \
   --arg remind "${scripts_dir}/rules-control/remind-rules-reread.sh" \
@@ -29,13 +38,9 @@ registered=$(jq \
   --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
   --arg record_guard "${scripts_dir}/commit-audit/guard-audit-records.sh" \
   --argjson claude_audit_timeout "$KN_CLAUDE_AUDIT_TIMEOUT_SECONDS" \
-  --arg hold "${scripts_dir}/report-check/hold-unchecked-report.sh" '
-  def register($event; $entry):
-    .hooks[$event] = ((.hooks[$event] // []) + [$entry]);
-  .hooks = (
-    (.hooks // {})
-    | map_values(map(.hooks |= map(select((.command // "") | startswith($dir) | not))) | map(select(.hooks | length > 0)))
-    | with_entries(select(.value | length > 0)))
+  --arg hold "${scripts_dir}/report-check/hold-unchecked-report.sh" \
+  "${HOOKS_JQ_DEFINITIONS}"'
+  unregister_own($dir)
   | .env.KN_AI_AGENT = "1"
   | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $release}, {type: "command", command: $approve}]})
   | register("Stop"; {hooks: [{type: "command", command: $review}]})
@@ -48,6 +53,40 @@ registered=$(jq \
 
 printf '%s\n' "$registered" > "$settings_file"
 printf 'フックを登録した: %s\n' "$settings_file"
+
+# Codex には、コミット前の監査とその承認・解除のフックだけを登録する。両ツールで同じ監査を使うため、フックのスクリプトは Claude Code と同じものにする。
+# 同じ層に hooks.json と config.toml の両方でフックを書くと二重に実行されるため、フックは hooks.json にだけ書く。
+codex_dir="${CODEX_HOME:-${HOME}/.codex}"
+codex_hooks_file="${codex_dir}/hooks.json"
+codex_config_file="${codex_dir}/config.toml"
+
+mkdir -p "$codex_dir"
+[ -f "$codex_hooks_file" ] || printf '{}\n' > "$codex_hooks_file"
+codex_registered=$(jq \
+  --arg dir "${scripts_dir}/" \
+  --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
+  --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
+  --arg release "${scripts_dir}/commit-audit/release-attempt-limit.sh" \
+  --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
+  --arg record_guard "${scripts_dir}/commit-audit/guard-audit-records.sh" \
+  --argjson claude_audit_timeout "$KN_CLAUDE_AUDIT_TIMEOUT_SECONDS" \
+  "${HOOKS_JQ_DEFINITIONS}"'
+  unregister_own($dir)
+  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $release}, {type: "command", command: $approve}]})
+  | register("PreToolUse"; {matcher: "^(Bash|apply_patch)$", hooks: [{type: "command", command: $record_guard}]})
+  | register("PreToolUse"; {matcher: "^Bash$", hooks: [{type: "command", command: $machine_audit}, {type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
+' "$codex_hooks_file")
+printf '%s\n' "$codex_registered" > "$codex_hooks_file"
+printf 'Codex のフックを登録した: %s\n' "$codex_hooks_file"
+
+# Codex が実行するコマンドを人間のコマンドと見分けられるようにするため、Codex の設定に環境変数を足す。
+if ! grep -qE '^\[shell_environment_policy\]' "$codex_config_file" 2>/dev/null; then
+  printf '\n[shell_environment_policy]\nset = { KN_AI_AGENT = "1" }\n' >> "$codex_config_file"
+elif ! grep -qE '^[[:space:]]*set[[:space:]]*=.*KN_AI_AGENT' "$codex_config_file"; then
+  printf '%s の shell_environment_policy に、set = { KN_AI_AGENT = "1" } を手で足してから、実行し直す。\n' "$codex_config_file" >&2
+  exit 1
+fi
+printf 'Codex の環境変数を設定した: %s\n' "$codex_config_file"
 
 # どのリポジトリの会話でも読み込まれるようにするため、パス指定付きのルールとスキルは利用者の設定のフォルダにリンクする。
 claude_dir="$(dirname "$settings_file")"
