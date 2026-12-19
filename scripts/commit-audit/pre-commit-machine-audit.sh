@@ -51,7 +51,10 @@ kn_is_audit_target "$repos_config" "$repo_name" || exit 0
 tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
 
 staged=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" 2>/dev/null)
-if [ -z "$staged" ]; then
+# AGENTS.md は削除・リンクの置き換え・名前の変更も禁止するため、すべての変更を対象にする。
+agents_changes=$(git -c core.quotePath=false diff --cached --no-renames --name-only -- 'AGENTS.md' '*/AGENTS.md') \
+  || fail_closed 'ステージした AGENTS.md の変更を読めない。'
+if [ -z "$staged" ] && [ -z "$agents_changes" ]; then
   record_pass
   exit 0
 fi
@@ -81,6 +84,12 @@ while IFS= read -r f; do
       ;;
   esac
 done <<< "$staged"
+
+# --- (2b/SOFT) AGENTS.md の変更 (principles.md 禁止事項) ---
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  soft_violations+=("$f  [AGENTS.md は Claude が編集・削除・置き換えをしない — principles.md 禁止事項]")
+done <<< "$agents_changes"
 
 # --- (3/SOFT) rules/ 配下の編集 (principles.md 禁止事項) ---
 # 明示許可があった場合のみ Claude が修正できるため SOFT。
