@@ -714,12 +714,12 @@ merge_audit_findings() {
 }
 
 format_findings() {
-  jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(finding_location)  [違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n" + ([.bases[] | "    監査エージェント: \(.auditor)\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"] | join("\n"))'
+  jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(if .number then "[指摘 \(.number)] " else "" end)\(finding_location)  [違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n" + ([.bases[] | "    監査エージェント: \(.auditor)\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"] | join("\n"))'
 }
 
-# 理由の後半は読まれにくいため、指摘ごとの 1 行の一覧を詳細より前に出す。承認が要る指摘には、ユーザーが承認に使う番号を付ける。
+# 理由の後半は読まれにくいため、指摘ごとの 1 行の一覧を詳細より前に出す。
 format_finding_summary() {
-  jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(if .number then "[指摘 \(.number)] " else "" end)" + finding_line'
+  jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- " + finding_line'
 }
 
 # 承認待ちの指摘の 1 行の説明を返す。引数は、指摘 (JSON)。
