@@ -13,11 +13,20 @@
 #   リポジトリ固有のルールを置くディレクトリ。リポジトリのルートからの相対パス。省略すると rules。
 # extra_docs:
 #   監査の前提として、ルールに加えて読ませるドキュメント。リポジトリのルートからの相対パスで並べる。
+# data_files:
+#   Claude の監査の対象から外すデータファイル。リポジトリ固有のルールの data-validation.md で、確かめる項目と基準を定めたファイルを書く。
+#   リポジトリのルートからの相対パスで並べる。* は / をまたがない任意の文字列、**/ は任意の階層に一致する。
+#   * で始まるパターンは、引用符で囲む (例: "**/shipping-fees.sql")。
 
 max_parallel_audits: 10
 
 repos:
   shop-storefront: {}
+
+  # データファイルを Git で管理するリポジトリ
+  shop-catalog:
+    data_files:
+      - seed/shipping-fees.sql
 
   # 別リポジトリのルールとドキュメントを使うリポジトリ
   shop-checkout:

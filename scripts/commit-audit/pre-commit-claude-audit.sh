@@ -10,7 +10,7 @@ readonly DIFF_CONTEXT_LINES=10
 readonly DEFAULT_OVERLAY_DIR="rules"
 
 # package-lock.json は生成されるファイルで、ルール違反の対象にならないため、リポジトリによらず監査する差分から外す。
-readonly EXCLUDED_PATHSPECS=(':(exclude,glob)**/package-lock.json')
+excluded_pathspecs=(':(exclude,glob)**/package-lock.json')
 
 # 頻繁に走るため、速度と推論のバランスを取り、sonnet を中程度の推論の強さで使う。
 readonly AUDITOR_MODEL="claude-sonnet-5"
@@ -489,13 +489,13 @@ plan_unassigned_files() {
 # 2 つのツリーの間で変わったファイル名の一覧を JSON で返す。名前を変える前のファイルを担当する監査の Claude も選ぶため、名前の変更は削除と追加に分ける。
 list_changed_names_json() {
   local names
-  names=$(git diff --name-only -z --no-renames "$1" "$2" -- . "${EXCLUDED_PATHSPECS[@]}" 2>"$err_file" | tr '\0' '\n') || return 1
+  names=$(git diff --name-only -z --no-renames "$1" "$2" -- . "${excluded_pathspecs[@]}" 2>"$err_file" | tr '\0' '\n') || return 1
   printf '%s\n' "$names" | jq -R . | jq -sc 'map(select(length > 0))'
 }
 
 # 2 つのツリーの間の差分を返す。
 diff_trees() {
-  git diff -U"$DIFF_CONTEXT_LINES" -M "$1" "$2" -- . "${EXCLUDED_PATHSPECS[@]}" 2>"$err_file"
+  git diff -U"$DIFF_CONTEXT_LINES" -M "$1" "$2" -- . "${excluded_pathspecs[@]}" 2>"$err_file"
 }
 
 # 監査の条件の指紋を返す。前回の監査の結果は、指紋が同じときだけ再利用する。
@@ -638,8 +638,8 @@ plan_auditor_jobs() {
 save_auditor_state() {
   # 書いている途中で打ち切られても壊れた記録が残らないようにするため、別のファイルに書いてから置き換える。
   local writing_file="${state_file}.writing"
-  { jq -n --arg head "$head_commit" --argjson auditors "$planned_records" \
-      '{head: $head, auditors: $auditors}' > "$writing_file" \
+  { jq -n --arg head "$head_commit" --argjson data_files "$data_files_json" --argjson auditors "$planned_records" \
+      '{head: $head, data_files: $data_files, auditors: $auditors}' > "$writing_file" \
     && mv "$writing_file" "$state_file"; } \
     || fail_closed "審査の記録 (${state_file}) を書けない。"
   is_state_saved=true
@@ -763,11 +763,12 @@ printf '%s' "$repos_config" | jq -c --arg name "$repo_name" '.repos[$name] // {}
 
 config_valid=$(jq -r '
   type == "object"
-  and ((keys - ["overlay_dir", "extra_docs"]) | length == 0)
+  and ((keys - ["overlay_dir", "extra_docs", "data_files"]) | length == 0)
   and (if has("overlay_dir") then (.overlay_dir | type == "string" and length > 0) else true end)
   and ((.extra_docs // []) | type == "array" and all(.[]; type == "string"))
+  and (if has("data_files") then (.data_files | type == "array" and all(.[]; type == "string" and length > 0)) else true end)
 ' "$config_file" 2>/dev/null)
-[ "$config_valid" = "true" ] || fail_closed "リポジトリ ${repo_name} の設定 (${REPOS_CONFIG_FILE}) の形式が不正。書けるのは overlay_dir (空でない文字列) と extra_docs (文字列の配列) だけ。"
+[ "$config_valid" = "true" ] || fail_closed "リポジトリ ${repo_name} の設定 (${REPOS_CONFIG_FILE}) の形式が不正。書けるのは overlay_dir (空でない文字列)、extra_docs (文字列の配列)、data_files (空でない文字列の配列) だけ。"
 
 overlay_dir=$(jq -r --arg default "$DEFAULT_OVERLAY_DIR" '.overlay_dir // $default' "$config_file")
 overlay_path=$(cd "${expected_repo_root}/${overlay_dir}" 2>/dev/null && pwd -P)
@@ -777,7 +778,17 @@ fi
 OVERLAY_RULES=""
 [ -n "$overlay_path" ] && [ "$overlay_path" != "$BASE_RULES" ] && OVERLAY_RULES="$overlay_path"
 
-staged_diff=$(git diff --cached -M -U"$DIFF_CONTEXT_LINES" --diff-filter="$KN_AUDITED_CHANGE_TYPES" -- . "${EXCLUDED_PATHSPECS[@]}" 2>/dev/null)
+# データファイルは、中身と形式をバリデーションで確かめるため、監査する差分から外す。
+while IFS= read -r data_file; do
+  [ -z "$data_file" ] || excluded_pathspecs+=(":(exclude,glob)${data_file}")
+done < <(jq -r '(.data_files // [])[]' "$config_file")
+
+data_files_json=$(jq -c '.data_files // []' "$config_file") || fail_closed "設定 (${REPOS_CONFIG_FILE}) の data_files を読めない。"
+data_files_hint=""
+[ "$data_files_json" = "[]" ] || data_files_hint=" 設定 (${REPOS_CONFIG_FILE}) の data_files は、リポジトリのルートからの相対パスで書いてください。"
+# git の失敗が差分なしとみなされて無審査でコミットが通らないようにするため、差分を取れないときは監査不能にする。
+staged_diff=$(git diff --cached -M -U"$DIFF_CONTEXT_LINES" --diff-filter="$KN_AUDITED_CHANGE_TYPES" -- . "${excluded_pathspecs[@]}" 2>"$err_file") \
+  || fail_closed "ステージした差分を取れない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null)${data_files_hint}"
 if [ -z "$staged_diff" ]; then
   # 監査する差分が空の記録が無いと、監査が動かなかったのか差分が無かったのかをログから見分けられないため、差分が空でも記録する。
   record_pass
@@ -803,7 +814,7 @@ while IFS= read -r doc; do
   extra_docs+=("$doc")
 done < <(jq -r '(.extra_docs // [])[]' "$config_file")
 
-staged_names_json=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" . "${EXCLUDED_PATHSPECS[@]}" 2>/dev/null | jq -R . | jq -sc 'map(select(length > 0))')
+staged_names_json=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" . "${excluded_pathspecs[@]}" 2>/dev/null | jq -R . | jq -sc 'map(select(length > 0))')
 staged_names_list=$(printf '%s' "$staged_names_json" | jq -r '.[] | "- \(.)"')
 
 plan_dir="${export_dir}/plan"
@@ -832,7 +843,9 @@ if [ -f "$state_file" ]; then
   previous_state=$(jq -ce 'select((.head | type == "string") and (.auditors | type == "array" and all(.[]; (.auditor | type == "string") and (.files | type == "array") and has("result") and (.result == null or (.result | (.tree | type == "string") and (.fingerprint | type == "string") and (.session_id | type == "string") and (.sent_bytes | type == "number") and (.findings | type == "array"))))))' "$state_file") \
     || fail_closed "前回の審査の記録 (${state_file}) が壊れている。削除してから commit してください。"
   # コミットが作られたあとにステージした差分は別の変更のため、HEAD が前回の審査のときと同じ場合だけ、前回の監査の Claude に続きを審査させる。
-  if [ "$(printf '%s' "$previous_state" | jq -r '.head')" = "$head_commit" ]; then
+  # 監査の対象から外したファイルの指摘が引き継がれないようにするため、data_files の指定も前回と同じ場合に限る。
+  if [ "$(printf '%s' "$previous_state" | jq -r '.head')" = "$head_commit" ] \
+    && [ "$(printf '%s' "$previous_state" | jq -c '.data_files')" = "$data_files_json" ]; then
     previous_auditors=$(printf '%s' "$previous_state" | jq -c '.auditors')
   fi
 fi
