@@ -109,10 +109,12 @@ link_skills() {
     fi
   done
   for skill in "$rules_dir"/skills/*/; do
+    # スキルが 1 件も無いときは、展開されないワイルドカードがそのまま渡るため、飛ばす。
+    [ -d "$skill" ] || continue
     link="${skills_dir}/$(basename "$skill")"
-    # 同じ名前の利用者のスキルを壊さないため、リンクでないものがあるときは中止する。
-    if [ -e "$link" ] && [ ! -L "$link" ]; then
-      printf '%s がリンクでないため、スキルのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$link" >&2
+    # 利用者が登録した同じ名前のスキルを壊さないため、このリポジトリを指すリンクでないものがあるときは中止する。
+    if { [ -e "$link" ] || [ -L "$link" ]; } && [[ "$(readlink "$link")" != "${main_checkout_dir}/"* ]]; then
+      printf '%s がこのリポジトリへのリンクでないため、スキルのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$link" >&2
       exit 1
     fi
     ln -sfn "${skill%/}" "$link"
