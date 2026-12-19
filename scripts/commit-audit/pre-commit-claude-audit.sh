@@ -24,7 +24,6 @@ readonly CATCH_ALL_AUDITOR_ID="common"
 
 # 残る監査の Claude の会話がコミット先のリポジトリの会話の一覧に混ざらないようにするため、監査の Claude は専用の作業ディレクトリで動かす。
 readonly AUDITOR_WORK_DIR="${HOME}/.claude/kn-commit-audit-sessions"
-readonly AUDITOR_STATE_FILE_NAME="kn-commit-audit-unit-state.json"
 # claude コマンドが、続ける会話が無いときに標準エラーに出す文言。
 readonly SESSION_NOT_FOUND_MESSAGE="No conversation found with session ID"
 readonly SESSION_NOT_FOUND_STATUS=3
@@ -78,7 +77,7 @@ def merge_findings: group_by([.file, .line, .clarity]) | map({
   neglect_risk: (if any(.[]; .neglect_risk == "high") then "high" else "low" end),
   bases: (map({auditor, rule, evidence, why}) | unique)});'
 readonly AUDIT_LOG_ENTRY_FORMAT="${FINDING_JQ_DEFINITIONS}"'
-{allow: "指摘なし (allow)", allow_no_diff: "監査する差分なし (allow)", deny: "自律修正してから再 commit (deny)", ask: "確認が必要 (ask)", incomplete: "監査不能のため commit ブロック (完了した監査の指摘あり)"} as $decision_labels
+{allow: "指摘なし (allow)", allow_no_diff: "監査する差分なし (allow)", deny: "自律修正してから再 commit (deny)", needs_approval: "ユーザーの承認が必要 (deny)", approved: "確認が要る指摘はすべて承認済み (allow)", incomplete: "監査不能のため commit ブロック (完了した監査の指摘あり)"} as $decision_labels
 | sort_by(if is_autofix then 0 else 1 end) as $items
 | ($items | length) as $total
 | ($items | map(select(is_autofix)) | length) as $autofix_count
@@ -129,7 +128,7 @@ readonly AUDIT_SCHEMA='{
   }
 }'
 
-# deny の確認ダイアログには要確認の指摘が出ないため、全指摘をログに追記する。
+# 拒否の理由には要確認の指摘の全文が出ないことがあるため、全指摘をログに追記する。
 log_audit_entry() {
   local decision="$1" repo="$2" findings="$3"
   mkdir -p "$KN_AUDIT_LOG_DIR" || return 1
@@ -147,7 +146,6 @@ log_audit_entry() {
 }
 
 commit_attempts=0
-# 監査の終わり方を表すログの文に添える、コミットの試行に数えたことの説明。
 counted_note=""
 repo_name=""
 
@@ -177,13 +175,31 @@ reject_command() {
   exit 2
 }
 
-# 上限に達したあとの試行は、監査の費用をかけずに止める。同じ Bash の呼び出しの機械の監査が上限の回数目を数えたときは、残っている指摘がそろうように監査する。
+# 前回の審査から変わっていないステージ内容で、前回の審査の指摘がすべて確認の要る指摘で、すべて承認されているなら 0 を返す。ユーザーの承認のあとの再コミットが、試行の上限に止められないようにするための判定で、審査自体は省略しない。コミット先のリポジトリの中で呼ぶ。
+is_unchanged_and_fully_approved() {
+  local state_path tree head_now findings finding finding_id
+  state_path="$(git rev-parse --path-format=absolute --git-dir)/${AUDITOR_STATE_FILE_NAME}" || return 1
+  [ -f "$state_path" ] || return 1
+  tree=$(kn_write_staged_tree) || return 1
+  head_now=$(git rev-parse --verify --quiet HEAD)
+  findings=$(jq -c --arg head "$head_now" --arg tree "$tree" '
+    select(.head == $head and (.auditors | length > 0) and all(.auditors[]; .status == "done" and .result.tree == $tree))
+    | .auditors' "$state_path" 2>/dev/null | merge_audit_findings) || return 1
+  [ -n "$findings" ] && [ "$findings" != "[]" ] || return 1
+  while IFS= read -r finding; do
+    [ "$(printf '%s' "$finding" | jq -r '.clarity')" = "obvious" ] && return 1
+    finding_id=$(kn_build_finding_id "$tree" "$finding") || return 1
+    kn_is_finding_approved "$finding_id" || return 1
+  done < <(printf '%s' "$findings" | jq -c '.[]')
+}
+
+# 上限に達したあとの試行は、監査の費用をかけずに止める。同じ Bash の呼び出しの機械の監査が上限の回数目を数えたときと、承認した指摘だけが残るステージ内容の再コミットは、止めない。
 check_attempt_limit() {
   local record counted_call_id
   record=$(kn_read_commit_attempts) \
-    || fail_closed "コミットの試行の回数の記録が読めない。ユーザーが Claude Code の入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力すると、記録を消せる。"
+    || fail_closed "コミットの試行の回数の記録が読めない。ユーザーが AI ツールの入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力すると、記録を消せる。"
   read -r commit_attempts _ counted_call_id <<< "$record"
-  if is_at_attempt_limit && [ "$counted_call_id" != "$tool_use_id" ]; then
+  if is_at_attempt_limit && [ "$counted_call_id" != "$tool_use_id" ] && ! is_unchanged_and_fully_approved; then
     reject_command 'コミットを止めた。'
   fi
 }
@@ -308,7 +324,7 @@ run_auditor() {
   local resume_args=()
   if [ -n "$resume_id" ]; then
     resume_args=(--resume "$resume_id")
-    restart_hint=" 最初から審査し直すときは、${state_file} を削除してください。"
+    restart_hint=" 最初から審査し直すには、ユーザーに ${state_file} の削除を依頼してください。"
   fi
   # 親のフックが監査の出力を報告の雛形でないとして差し戻すのを防ぐため、フックを切る。
   # メインセッションの設定で監査の Claude のモデル・推論の強さ・advisor・MCP コネクタが変わらないようにするため、設定ファイルと MCP サーバーを読み込ませない。
@@ -476,7 +492,7 @@ add_group_job() {
 plan_unassigned_files() {
   local assigned_json="$1" file file_bytes unassigned_names
   unassigned_names=$(jq -nr --argjson staged "$staged_names_json" --argjson assigned "$assigned_json" '$staged - $assigned | .[]') \
-    || fail_closed "担当の auditor がいないファイルを求められない。最初から審査し直すときは、${state_file} を削除してください。"
+    || fail_closed "担当の auditor がいないファイルを求められない。最初から審査し直すには、ユーザーに ${state_file} の削除を依頼してください。"
   group_files=()
   group_bytes=0
   while IFS= read -r file; do
@@ -529,7 +545,7 @@ compute_audit_fingerprint() {
 plan_carried_audit() {
   local record="$1" previous_tree findings delta delta_bytes total_bytes own_changed_json assigned_files changed_lines
   local resume_prompt fallback_prompt fallback_bytes staged_own_files is_condition_changed update_bytes=0
-  local restart_hint="最初から審査し直すときは、${state_file} を削除してください。"
+  local restart_hint="最初から審査し直すには、ユーザーに ${state_file} の削除を依頼してください。"
   previous_tree=$(printf '%s' "$record" | jq -r '.result.tree')
 
   is_condition_changed=$(printf '%s' "$record" | jq -r --arg fingerprint "$fingerprint" '.result.fingerprint != $fingerprint')
@@ -629,11 +645,11 @@ plan_auditor_jobs() {
 
     carried=$(printf '%s' "$previous_auditors" | jq -c --arg auditor "$auditor_id" --arg fingerprint "$fingerprint" \
       '[.[] | select(.auditor == $auditor and .result != null and (.result.fingerprint == $fingerprint or (.result.findings | length > 0)))]') \
-      || fail_closed "前回の審査の記録から「${auditor_name}」の監査エージェントの記録を選べない。${state_file} を削除してから commit してください。"
+      || fail_closed "前回の審査の記録から「${auditor_name}」の監査エージェントの記録を選べない。ユーザーに ${state_file} の削除を依頼し、削除されてから commit してください。"
     # 打ち切られてまだ審査していないファイルは、全体を審査させるため、再試行で加えたファイルに含めない。
     added_files_json=$(printf '%s' "$previous_auditors" | jq -c --arg auditor "$auditor_id" --argjson staged "$staged_names_json" \
       '[.[] | select(.auditor == $auditor) | .files[]] as $previous | if $previous == [] then [] else $staged - $previous end') \
-      || fail_closed "再試行で加えたファイルを求められない。${state_file} を削除してから commit してください。"
+      || fail_closed "再試行で加えたファイルを求められない。ユーザーに ${state_file} の削除を依頼し、削除されてから commit してください。"
     assigned_files_json='[]'
     carried_count=$(printf '%s' "$carried" | jq 'length')
     for (( carried_index = 0; carried_index < carried_count; carried_index++ )); do
@@ -661,13 +677,18 @@ log_audit_statuses() {
   log_audit_line "$summary"
 }
 
+# 監査エージェントごとの記録の一覧 (JSON) を標準入力から受け取り、監査エージェント全体の指摘を、箇所ごとにまとめて返す。指摘の承認 ID は、この結果の内容から作る。
+merge_audit_findings() {
+  jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | select(.status == "done") | .name as $auditor | .result.findings[] | . + {auditor: $auditor}] | merge_findings | sort_by_neglect_risk'
+}
+
 format_findings() {
   jq -r "${FINDING_JQ_DEFINITIONS}"' .[] | "- \(.file):\(.line)  [違反の明白度: \(clarity_label) / 放置のリスク: \(neglect_risk_label)]\n" + ([.bases[] | "    監査エージェント: \(.auditor)\n    rule: \(.rule)\n    evidence: \(.evidence)\n    why: \(.why)"] | join("\n"))'
 }
 
-# 確認ダイアログは長い理由の後半を省略するため、指摘ごとの 1 行の一覧を詳細より前に出す。
+# 理由の後半は読まれにくいため、指摘ごとの 1 行の一覧を詳細より前に出す。承認が要る指摘には、承認 ID を付ける。
 format_finding_summary() {
-  jq -r '.[] | "- \(.file):\(.line)  " + ([.bases[] | "[\(.auditor)] \(.rule)"] | join(" / "))'
+  jq -r '.[] | "- \(if .approval_id then "[承認 ID: \(.approval_id)] " else "" end)\(.file):\(.line)  " + ([.bases[] | "[\(.auditor)] \(.rule)"] | join(" / "))'
 }
 
 # 監査していない内容のコミットを通さないため、監査した HEAD とステージ内容が、今コミットする内容と同じかを確かめる。
@@ -679,18 +700,19 @@ verify_commit_target() {
     || reject_command '監査の途中でステージ内容か HEAD が変わったため、コミットを止めた。もう一度コミットしてください。'
 }
 
-# git の pre-commit フックがコミットを通す判定を確かめるため、ステージ内容を監査の記録に残す。
+# git の pre-commit フックがコミットを通す判定を確かめるため、ステージ内容を監査の記録に残す。引数は、通した判定で使った承認の指摘の ID。
 record_pass() {
   verify_commit_target
-  kn_record_audit_pass claude || fail_closed '監査の記録を書けない。'
+  kn_record_audit_pass claude "$@" || fail_closed '監査の記録を書けない。'
 }
 
+# 引数は、ツールに返す判定 (deny)、理由、ログに書く判定 (省略すると、ツールに返す判定と同じ)。
 emit_decision() {
-  local decision="$1" reason="$2"
-  log_audit_entry "$decision" "$repo_name" "$all_findings" || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
-  case "$decision" in
+  local decision="$1" reason="$2" log_decision="${3:-$1}"
+  log_audit_entry "$log_decision" "$repo_name" "$all_findings" || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
+  case "$log_decision" in
     deny) audit_outcome="ルール違反で拒否" ;;
-    ask) audit_outcome="ルール違反の確認" ;;
+    needs_approval) audit_outcome="ルール違反で承認待ち" ;;
   esac
   audit_outcome+="$counted_note"
   jq -nc --arg d "$decision" --arg r "$reason" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}}'
@@ -855,7 +877,7 @@ base_tree="${head_commit:-$(git hash-object -t tree /dev/null)}"
 previous_auditors='[]'
 if [ -f "$state_file" ]; then
   previous_state=$(jq -ce 'select((.head | type == "string") and (.auditors | type == "array" and all(.[]; (.auditor | type == "string") and (.files | type == "array") and has("result") and (.result == null or (.result | (.tree | type == "string") and (.fingerprint | type == "string") and (.session_id | type == "string") and (.sent_bytes | type == "number") and (.findings | type == "array"))))))' "$state_file") \
-    || fail_closed "前回の審査の記録 (${state_file}) が壊れている。削除してから commit してください。"
+    || fail_closed "前回の審査の記録 (${state_file}) が壊れている。ユーザーに削除を依頼し、削除されてから commit してください。"
   # コミットが作られたあとにステージした差分は別の変更のため、HEAD が前回の審査のときと同じ場合だけ、前回の監査の Claude に続きを審査させる。
   # 監査の対象から外したファイルの指摘が引き継がれないようにするため、data_files の指定も前回と同じ場合に限る。
   if [ "$(printf '%s' "$previous_state" | jq -r '.head')" = "$head_commit" ] \
@@ -867,8 +889,8 @@ plan_auditor_jobs "$previous_auditors"
 # 監査の Claude が終わるごとに結果を書き足せるようにするため、監査を始める前に記録を書く。
 save_auditor_state
 run_audit_jobs
-auditors=$(jq -c '.auditors' "$state_file") || fail_closed "審査の記録 (${state_file}) を読めない。削除してから commit してください。"
-all_findings=$(printf '%s' "$auditors" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | select(.status == "done") | .name as $auditor | .result.findings[] | . + {auditor: $auditor}] | merge_findings | sort_by_neglect_risk') || fail_closed "審査の記録 (${state_file}) から指摘を取り出せない。削除してから commit してください。"
+auditors=$(jq -c '.auditors' "$state_file") || fail_closed "審査の記録 (${state_file}) を読めない。ユーザーに削除を依頼し、削除されてから commit してください。"
+all_findings=$(printf '%s' "$auditors" | merge_audit_findings) || fail_closed "審査の記録 (${state_file}) から指摘を取り出せない。ユーザーに削除を依頼し、削除されてから commit してください。"
 
 findings_count=$(printf '%s' "$all_findings" | jq 'length')
 if [ -n "$audit_failure" ]; then
@@ -887,12 +909,34 @@ if [ "$findings_count" -eq 0 ]; then
   audit_outcome="allow"
   exit 0
 fi
-count_rejected_commit
 
 autofix=$(printf '%s' "$all_findings" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | select(is_autofix)]')
 escalate=$(printf '%s' "$all_findings" | jq -c "${FINDING_JQ_DEFINITIONS}"' [.[] | select(is_autofix | not)]')
 autofix_count=$(printf '%s' "$autofix" | jq 'length')
 escalate_count=$(printf '%s' "$escalate" | jq 'length')
+
+# 承認されていない指摘だけを残す。承認は、承認したステージ内容の指摘にしか効かない。
+approved_ids=()
+unapproved_findings='[]'
+while IFS= read -r finding; do
+  [ -z "$finding" ] && continue
+  finding_id=$(kn_build_finding_id "$staged_tree" "$finding") || fail_closed '指摘の ID を作れない。'
+  if kn_is_finding_approved "$finding_id"; then
+    approved_ids+=("$finding_id")
+  else
+    unapproved_findings=$(printf '%s' "$unapproved_findings" | jq -c --argjson finding "$finding" --arg id "$finding_id" '. + [$finding + {approval_id: $id}]')
+  fi
+done < <(printf '%s' "$escalate" | jq -c '.[]')
+unapproved_count=$(printf '%s' "$unapproved_findings" | jq 'length')
+
+# 承認した指摘だけが残るコミットは、ルール違反で拒否しないため、試行に数えない。
+if [ "$autofix_count" -eq 0 ] && [ "$unapproved_count" -eq 0 ]; then
+  record_pass "${approved_ids[@]}"
+  log_audit_entry "approved" "$repo_name" "$all_findings" || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
+  audit_outcome="確認が要る指摘はすべて承認済み"
+  exit 0
+fi
+count_rejected_commit
 
 # 相談には残っている指摘のすべてが要るため、上限に達した試行の拒否は、すべての指摘を返す。
 if [ "$autofix_count" -gt 0 ] && is_at_attempt_limit; then
@@ -905,7 +949,7 @@ if [ "$autofix_count" -gt 0 ] && is_at_attempt_limit; then
   emit_decision "deny" "$reason"
 fi
 
-# 明白な違反の修正で残りの指摘の箇所が変わりうるため、明白な違反を先に deny で解消させ、残りは再 commit 時に ask で確認する。
+# 明白な違反の修正で残りの指摘の箇所が変わりうるため、明白な違反を先に deny で解消させ、残りは再 commit 時にユーザーの承認で確認する。
 if [ "$autofix_count" -gt 0 ]; then
   reason=$(
     printf '明白なルール違反 %d 件を検出 (試行 %d/%d)。principles「ルール違反への対応」に従い、自律修正してから再 commit してください (全文: %s):\n\n' "$autofix_count" "$commit_attempts" "$KN_MAX_COMMIT_ATTEMPTS" "$KN_AUDIT_LOG_FILE"
@@ -920,16 +964,12 @@ if [ "$autofix_count" -gt 0 ]; then
   emit_decision "deny" "$reason"
 fi
 
-# 確認ダイアログは長い理由の後半を省略するため、行動・ログの場所・指摘ごとの 1 行の一覧を詳細より前に出す。
 reason=$(
-  printf '修正するなら拒否、意図的に commit するなら許可してください。\n'
-  if is_at_attempt_limit; then
-    printf '上限の %d 回目の試行のため、拒否すると、入力欄に「%s」と入力するまでコミットできません。\n' "$KN_MAX_COMMIT_ATTEMPTS" "$KN_LIMIT_RELEASE_PHRASE"
-  fi
-  printf '試行 %d/%d。全文: %s\n\n確認が要る指摘 %d 件:\n' "$commit_attempts" "$KN_MAX_COMMIT_ATTEMPTS" "$KN_AUDIT_LOG_FILE" "$escalate_count"
-  printf '%s' "$escalate" | format_finding_summary
+  printf '試行 %d/%d。確認が要る指摘 %d 件を検出 (全文: %s)。コミットは、ユーザーが承認した指摘だけを通します。ユーザーに各指摘を示し、承認する指摘を聞いてください。承認するときは、ユーザーが AI ツールの入力欄に「%s」に続けて承認する指摘の承認 ID を空白で区切って入力します。AI が承認を記録することはできません。承認が済むまで再コミットしないでください。\n\n' \
+    "$commit_attempts" "$KN_MAX_COMMIT_ATTEMPTS" "$unapproved_count" "$KN_AUDIT_LOG_FILE" "$KN_APPROVAL_PHRASE"
+  printf '%s' "$unapproved_findings" | format_finding_summary
   printf '\n\n'
-  printf '%s' "$escalate" | format_findings
+  printf '%s' "$unapproved_findings" | format_findings
+  printf '\n\n%s' "$KN_COMMIT_HANDOFF_BAN"
 )
-record_pass
-emit_decision "ask" "$reason"
+emit_decision "deny" "$reason" "needs_approval"
