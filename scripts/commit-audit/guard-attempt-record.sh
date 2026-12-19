@@ -17,7 +17,7 @@ source "$COMMON_LIB" || reject "共有ロジック (${COMMON_LIB}) を読み込�
 
 # 記録の場所の名前、記録を書き換える関数の呼び出し、解除のスクリプトに入力を渡す実行を、記録の操作とみなす。
 record_dir_name=$(basename "$KN_COMMIT_ATTEMPT_DIR")
-readonly RECORD_FUNCTION_PATTERN='kn_(clear|clear_all|save)_commit_attempts'
+readonly RECORD_FUNCTION_PATTERN='kn_(clear_commit_attempts|clear_limited_commit_attempts|count_rejected_commit)'
 readonly PIPED_RELEASE_PATTERN='\|[[:space:]]*((bash|sh)[[:space:]]+)?[^|;&[:space:]]*release-attempt-limit\.sh'
 readonly REDIRECTED_RELEASE_PATTERN='release-attempt-limit\.sh["'\'']?[[:space:]]*<'
 
