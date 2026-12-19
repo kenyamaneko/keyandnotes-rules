@@ -75,12 +75,12 @@ while IFS= read -r f; do
 done <<< "$staged"
 
 # --- (2/SOFT) CLAUDE.md の編集 (principles.md 禁止事項) ---
-# user 自身が更新して commit を Claude に依頼するケースがあるため SOFT。
+# user 自身が更新して commit を AI エージェントに依頼するケースがあるため SOFT。
 while IFS= read -r f; do
   [ -z "$f" ] && continue
   case "$f" in
     CLAUDE.md|*/CLAUDE.md)
-      soft_violations+=("$f  [CLAUDE.md は Claude が書き換えない — principles.md 禁止事項]")
+      soft_violations+=("$f  [CLAUDE.md は AI エージェントが書き換えない — principles.md 禁止事項]")
       ;;
   esac
 done <<< "$staged"
@@ -88,16 +88,16 @@ done <<< "$staged"
 # --- (2b/SOFT) AGENTS.md の変更 (principles.md 禁止事項) ---
 while IFS= read -r f; do
   [ -z "$f" ] && continue
-  soft_violations+=("$f  [AGENTS.md は Claude が編集・削除・置き換えをしない — principles.md 禁止事項]")
+  soft_violations+=("$f  [AGENTS.md は AI エージェントが編集・削除・置き換えをしない — principles.md 禁止事項]")
 done <<< "$agents_changes"
 
 # --- (3/SOFT) rules/ 配下の編集 (principles.md 禁止事項) ---
-# 明示許可があった場合のみ Claude が修正できるため SOFT。
+# 明示許可があった場合のみ AI エージェントが修正できるため SOFT。
 while IFS= read -r f; do
   [ -z "$f" ] && continue
   case "$f" in
     rules/*|*/rules/*)
-      soft_violations+=("$f  [rules/ 配下は Claude が書き換えない — principles.md 禁止事項]")
+      soft_violations+=("$f  [rules/ 配下は AI エージェントが書き換えない — principles.md 禁止事項]")
       ;;
   esac
 done <<< "$staged"

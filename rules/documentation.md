@@ -8,7 +8,7 @@ paths:
   - "**/{Gemfile,Podfile,gradlew,Dockerfile.dev,pre-commit,post-commit,post-merge,.gitignore,.dockerignore,.gitattributes,.editorconfig,.nvmrc,.env.*}"
 ---
 
-> NOTE: このファイルは原則として人間が運用する。例外的に許可があった場合のみClaude Codeが修正しても良い。
+> NOTE: このファイルは原則として人間が運用する。例外的に許可があった場合のみ AI エージェントが修正しても良い。
 
 # ドキュメントの書き方
 
