@@ -40,6 +40,10 @@ jobs:
         with:
           python-version: "3.14"
 
+      # ルールだけを変えた PR は後続のジョブがスキップされるため、すべての PR で実行するこのジョブで突き合わせる
+      - name: Check auditor rule map
+        run: python -I scripts/commit-audit/plan_auditor_rules.py rules scripts/commit-audit/auditor-rules.json
+
       - name: Install change detection dependencies
         run: python -m pip install -r tools/requirements.txt
 
@@ -65,7 +69,7 @@ jobs:
       - name: Fail when change detection failed
         if: needs.changes.result != 'success'
         run: |
-          echo '::error::Detect Code Change ジョブが成功していない。そのジョブのログを確認して再実行する'
+          echo '::error::Detect Code Change ジョブが成功していない。そのジョブの失敗したステップのログを確認して直す'
           exit 1
 
       - name: Checkout repository
