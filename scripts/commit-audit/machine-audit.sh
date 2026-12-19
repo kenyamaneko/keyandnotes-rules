@@ -12,6 +12,12 @@ kn_add_machine_finding() {
     '$findings + [{file: $file, line: $line, rule: $rule, evidence: $evidence, why: $why, clarity: $clarity, neglect_risk: $neglect_risk}]')
 }
 
+# ユーザーの指示か手動の修正かを確認する指摘を加える。引数は、ファイルと違反したルール。
+kn_add_protected_file_finding() {
+  kn_add_machine_finding "$1" null interpretive low "$2" \
+    'ステージした変更' 'ユーザーが指示した編集か、ユーザーによる手動の修正かを確認する必要がある。'
+}
+
 # ステージした差分の追加した行を、「行番号<タブ>内容」で 1 行ずつ返す。引数は、ファイル名。
 kn_list_added_lines() {
   local file_diff
@@ -26,31 +32,36 @@ kn_list_added_lines() {
 kn_collect_machine_findings() {
   # UTF-8 でないファイルでも検査できるようにするため、バイト単位で扱う。
   local -x LC_ALL=C
-  local staged agents_changes added_workflows added_lines file_diff content f number text
+  local staged all_changes added_workflows added_lines file_diff content f number text
   local findings='[]'
 
   staged=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES") || return 1
-  # AGENTS.md は削除・リンクの置き換え・名前の変更も禁止するため、すべての変更を対象にする。
-  agents_changes=$(git -c core.quotePath=false diff --cached --no-renames --name-only -- 'AGENTS.md' '*/AGENTS.md') || return 1
+  # 保護するファイルは削除や名前の変更でもユーザーの承認が要るため、変更前と変更後のパスを取得する。
+  all_changes=$(git diff --cached --no-renames --name-only -z | tr '\0' '\n') || return 1
   added_workflows=$(kn_list_staged_files "$KN_ADDED_CHANGE_TYPE") || return 1
 
   while IFS= read -r f; do
     [ -z "$f" ] && continue
 
-    # CLAUDE.md と rules/ 配下は、ユーザーの指示や手動の修正をコミットする場合があるため、承認できる指摘にする。
     case "$f" in
       CLAUDE.md|*/CLAUDE.md)
-        kn_add_machine_finding "$f" null interpretive low 'principles.md 禁止事項: CLAUDE.md は AI エージェントが書き換えない' \
-          'ステージした変更' 'ユーザーが指示した編集か、ユーザーによる手動の修正かを確認する必要がある。' || return 1
+        kn_add_protected_file_finding "$f" 'principles.md 禁止事項: CLAUDE.md は AI エージェントが書き換えない' || return 1
         ;;
     esac
     case "$f" in
       rules/*|*/rules/*)
-        kn_add_machine_finding "$f" null interpretive low 'principles.md 禁止事項: rules/ 配下は AI エージェントが書き換えない' \
-          'ステージした変更' 'ユーザーが指示した編集か、ユーザーによる手動の修正かを確認する必要がある。' || return 1
+        kn_add_protected_file_finding "$f" 'principles.md 禁止事項: rules/ 配下は AI エージェントが書き換えない' || return 1
         ;;
     esac
+    case "$f" in
+      AGENTS.md|*/AGENTS.md)
+        kn_add_protected_file_finding "$f" 'principles.md 禁止事項: AGENTS.md は AI エージェントが編集・削除・置き換えをしない' || return 1
+        ;;
+    esac
+  done <<< "$all_changes"
 
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
     case "$f" in
       *.lock|*.sum|*.png|*.jpg|*.jpeg|*.svg|*.ico|*.pdf|*.gif|*.woff*) continue ;;
     esac
@@ -88,12 +99,6 @@ kn_collect_machine_findings() {
         ;;
     esac
   done <<< "$staged"
-
-  while IFS= read -r f; do
-    [ -z "$f" ] && continue
-    kn_add_machine_finding "$f" null interpretive low 'principles.md 禁止事項: AGENTS.md は AI エージェントが編集・削除・置き換えをしない' \
-      'ステージした変更' 'ユーザーが指示した編集か、ユーザーによる手動の修正かを確認する必要がある。' || return 1
-  done <<< "$agents_changes"
 
   # 各ステップへの name 付与は構造解析が要り、paths-ignore の要否は required status check の使用で分かれるため、AI の監査に委ねる。
   while IFS= read -r f; do
