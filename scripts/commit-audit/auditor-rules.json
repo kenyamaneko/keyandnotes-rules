@@ -1,0 +1,188 @@
+{
+  "auditors": [
+    {
+      "id": "coding",
+      "name": "コーディング",
+      "scope": "設計思想、コーディング方針、命名、ログ、ポート番号、画面の実装、言語別の書き方"
+    },
+    {
+      "id": "system",
+      "name": "システム設計",
+      "scope": "責務の分け方、層と依存の向き、共通化、データ変換、エラーの伝搬、不変性、ディレクトリ構成"
+    },
+    {
+      "id": "data",
+      "name": "データ設計",
+      "scope": "RDB とドキュメントストアのデータの設計"
+    },
+    {
+      "id": "infra",
+      "name": "インフラ・CI",
+      "scope": "IaC、コスト方針、権限と認証、監視、データ保護、データファイルのバリデーション、クラウドのサービスの選び方、バージョニング、CI"
+    },
+    {
+      "id": "test_design",
+      "name": "テスト設計",
+      "scope": "テストの対象、種別、観点の選定。テストやテストのケースが足りないという違反は、根拠が監査参考ルールにあっても返す"
+    },
+    {
+      "id": "test_impl",
+      "name": "テスト実装",
+      "scope": "テストコードの書き方、構造、命名、検証の方法。テストやテストのケースが足りないという違反は、テスト設計の監査エージェントが返す"
+    },
+    {
+      "id": "docs",
+      "name": "ドキュメント",
+      "scope": "ドキュメントとコメントの書き方、表記、文書の種類ごとの書き方"
+    },
+    {
+      "id": "common",
+      "name": "全般・その他",
+      "scope": "進め方と禁止事項など principles.md のルール、ほかの監査エージェントが担当しない共通ルール"
+    }
+  ],
+  "common_reference": {
+    "principles.md": [
+      "ルールの階層と優先順位",
+      "ルール違反への対応"
+    ]
+  },
+  "files": {
+    "principles.md": {
+      "auditor": "common"
+    },
+    "storage.md": {
+      "auditor": "common"
+    },
+    "review-comment.md": {
+      "auditor": "common"
+    },
+    "rule-change.md": {
+      "auditor": "common"
+    },
+    "skills/new-development/SKILL.md": {
+      "auditor": "common"
+    },
+    "skills/test-generation/SKILL.md": {
+      "auditor": "common"
+    },
+    "coding.md": {
+      "auditor": "coding"
+    },
+    "system-design.md": {
+      "auditor": "system"
+    },
+    "data-design.md": {
+      "auditor": "data"
+    },
+    "infra-design.md": {
+      "auditor": "infra"
+    },
+    "cicd.md": {
+      "auditor": "infra"
+    },
+    "cloud/google-cloud.md": {
+      "auditor": "infra",
+      "should_start": false
+    },
+    "documentation.md": {
+      "auditor": "docs"
+    },
+    "document-types.md": {
+      "auditor": "docs"
+    },
+    "notation-table.md": {
+      "auditor": "docs"
+    },
+    "test-selection.md": {
+      "auditor": "test_design"
+    },
+    "testing.md": {
+      "split_level": 3,
+      "sections": {
+        "基本方針": "test_impl",
+        "テストの種別": "test_design",
+        "大原則": "test_impl",
+        "ロジックのテスト": "test_design",
+        "乱数の扱い": "test_impl",
+        "アンチパターン": "test_impl",
+        "テストの命名": "test_impl",
+        "ケースの書き方": "test_impl",
+        "機能の分類": "test_impl",
+        "ケースに付ける観点": "test_design",
+        "テストケースカタログの生成": "test_impl",
+        "入口と結果の確認": "test_impl",
+        "異常系からの回復": "test_design",
+        "接続先が使えない環境での扱い": "test_impl",
+        "複数の作業が同時に実行するテスト": "test_impl",
+        "E2Eテストとシナリオテストの実行環境": "test_impl",
+        "シナリオテスト": "test_impl",
+        "GUI (画面) のテスト": "test_impl"
+      }
+    }
+  },
+  "language_sections": {
+    "設計思想": "system",
+    "コーディング方針": "coding",
+    "コルーチン方針": "coding",
+    "パーサ方針": "coding",
+    "ディレクトリ構成": "system",
+    "ディレクトリ構成 (フロントエンド)": "system",
+    "ディレクトリ構成 (バックエンド)": "system",
+    "テスト方針": "test_impl",
+    "コード生成": "coding",
+    "docs コメント": "coding",
+    "命名": "coding",
+    "分岐": "coding",
+    "型と不変性": "system",
+    "静的解析と整形": "coding",
+    "依存の向き": "system",
+    "ログ": "coding",
+    "変数宣言": "coding",
+    "Terraform 方針": "infra",
+    "Secret / 認証情報": "infra"
+  },
+  "language_reference_auditors": [
+    "coding",
+    "system",
+    "infra",
+    "test_design",
+    "test_impl"
+  ],
+  "reference": {
+    "coding": {
+      "principles.md": [
+        "根本解決とワークアラウンド"
+      ]
+    },
+    "test_design": {
+      "testing.md": [
+        "大原則",
+        "シナリオテスト",
+        "GUI (画面) のテスト"
+      ]
+    },
+    "test_impl": {
+      "testing.md": [
+        "テストの種別",
+        "ロジックのテスト",
+        "ケースに付ける観点",
+        "異常系からの回復"
+      ],
+      "test-selection.md": "all",
+      "documentation.md": [
+        "語の選び方"
+      ],
+      "notation-table.md": "all"
+    },
+    "docs": {
+      "coding.md": [
+        "コーディング方針"
+      ]
+    }
+  },
+  "not_audited": [
+    "flow",
+    "deploy"
+  ]
+}

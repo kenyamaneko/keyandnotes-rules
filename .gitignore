@@ -1,1 +1,4 @@
 scripts/commit-audit/config/audit-repos.yaml
+test-results/
+__pycache__/
+.pytest_cache/
