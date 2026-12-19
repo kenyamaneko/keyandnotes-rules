@@ -32,23 +32,23 @@ registered=$(jq \
   --arg guard "${scripts_dir}/rules-control/guard-rules-edit.sh" \
   --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
   --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
-  --arg release "${scripts_dir}/commit-audit/release-attempt-limit.sh" \
+  --arg resume "${scripts_dir}/commit-audit/resume-audit-on-input.sh" \
   --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
   --arg record_guard "${scripts_dir}/commit-audit/guard-audit-records.sh" \
   --argjson claude_audit_timeout "$KN_CLAUDE_AUDIT_TIMEOUT_SECONDS" \
   "${HOOKS_JQ_DEFINITIONS}"'
   unregister_own($dir)
   | .env.KN_AI_AGENT = "1"
-  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $release}, {type: "command", command: $approve}]})
+  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $remind}, {type: "command", command: $resume}, {type: "command", command: $approve}]})
   | register("PreToolUse"; {matcher: "Edit|Write", hooks: [{type: "command", command: $guard}]})
-  | register("PreToolUse"; {matcher: "Bash|Edit|Write", hooks: [{type: "command", command: $record_guard}]})
+  | register("PreToolUse"; {matcher: "Bash|Edit|Write|CronCreate|ScheduleWakeup|SendMessage", hooks: [{type: "command", command: $record_guard}]})
   | register("PreToolUse"; {matcher: "Bash", hooks: [{type: "command", command: $machine_audit}, {type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
 ' "$settings_file")
 
 printf '%s\n' "$registered" > "$settings_file"
 printf 'フックを登録した: %s\n' "$settings_file"
 
-# Codex には、コミット前の監査とその承認・解除のフックだけを登録する。両ツールで同じ監査を使うため、フックのスクリプトは Claude Code と同じものにする。
+# Codex には、コミット前の監査とその承認・再開のフックだけを登録する。両ツールで同じ監査を使うため、フックのスクリプトは Claude Code と同じものにする。
 # 同じ層に hooks.json と config.toml の両方でフックを書くと二重に実行されるため、フックは hooks.json にだけ書く。
 codex_dir="${CODEX_HOME:-${HOME}/.codex}"
 codex_hooks_file="${codex_dir}/hooks.json"
@@ -60,13 +60,13 @@ codex_registered=$(jq \
   --arg dir "${scripts_dir}/" \
   --arg machine_audit "${scripts_dir}/commit-audit/pre-commit-machine-audit.sh" \
   --arg claude_audit "${scripts_dir}/commit-audit/pre-commit-claude-audit.sh" \
-  --arg release "${scripts_dir}/commit-audit/release-attempt-limit.sh" \
+  --arg resume "${scripts_dir}/commit-audit/resume-audit-on-input.sh" \
   --arg approve "${scripts_dir}/commit-audit/record-finding-approval.sh" \
   --arg record_guard "${scripts_dir}/commit-audit/guard-audit-records.sh" \
   --argjson claude_audit_timeout "$KN_CLAUDE_AUDIT_TIMEOUT_SECONDS" \
   "${HOOKS_JQ_DEFINITIONS}"'
   unregister_own($dir)
-  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $release}, {type: "command", command: $approve}]})
+  | register("UserPromptSubmit"; {hooks: [{type: "command", command: $resume}, {type: "command", command: $approve}]})
   | register("PreToolUse"; {matcher: "^(Bash|apply_patch)$", hooks: [{type: "command", command: $record_guard}]})
   | register("PreToolUse"; {matcher: "^Bash$", hooks: [{type: "command", command: $machine_audit}, {type: "command", command: $claude_audit, timeout: $claude_audit_timeout}]})
 ' "$codex_hooks_file")

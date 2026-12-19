@@ -19,9 +19,8 @@ source "$COMMON_LIB" || { printf '⚠️  record-finding-approval: 共有ロジ�
 prompt=$(kn_read_user_prompt) || fail '入力の JSON を読めない。'
 [[ "$prompt" == "${KN_APPROVAL_PHRASE}"* ]] || exit 0
 
-# 日本語の入力で打った全角の空白も区切りとして受け取る。
 approval_ids_text="${prompt#"${KN_APPROVAL_PHRASE}"}"
-read -r -a words <<< "${approval_ids_text//　/ }"
+read -r -a words <<< "$approval_ids_text"
 [ "${#words[@]}" -gt 0 ] || fail "承認する指摘の承認 ID がありません。「${KN_APPROVAL_PHRASE} 承認 ID」の形で、承認 ID を空白で区切って入力してください。"
 # 1 つでも形式が違う入力は、承認したつもりのまま何も記録されないことを防ぐため、何も記録せずに入力を止める。
 for approval_id in "${words[@]}"; do

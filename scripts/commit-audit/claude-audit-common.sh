@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# コミット前の監査のフック・上限を解除するフック・指摘を承認するフック・監査の記録の操作を拒否するフック・git のフック・フックを登録する setup-hooks.sh から読み込まれる。
-# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録・指摘の承認・コミットの試行の回数の読み書き・ユーザーの入力の取り出し・ファイルのロック・監査ログへの追記・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
+# コミット前の監査のフック・監査を再開するフック・監査を再開するスクリプト・指摘を承認するフック・監査の記録の操作を拒否するフック・git のフック・フックを登録する setup-hooks.sh から読み込まれる。
+# 複数のスクリプトが同じ判断をするため、コミットのコマンドの判定・コミット先の解決・ステージ内容の読み取り・監査を通した記録・指摘の承認・コミットの試行の回数の読み書き・監査の再開の許可・上限に達したことのユーザーへの通知・ユーザーの入力の取り出し・ファイルのロック・監査ログへの追記・利用者に見せる共通の指示・Claude の監査の制限時間をここに置く。
 
 KN_SHARED_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly KN_SHARED_REPO_DIR
 readonly REPOS_CONFIG_FILE="${KN_SHARED_REPO_DIR}/scripts/commit-audit/config/audit-repos.yaml"
 
 readonly KN_MAX_COMMIT_ATTEMPTS=3
-readonly KN_LIMIT_RELEASE_PHRASE='コミット前監査の上限を解除'
-# 利用者の解除で全リポジトリの上限に達した回数をまとめて消せるようにするため、回数はリポジトリの外の一か所に置く。
+readonly KN_AUDIT_RESUME_PHRASE='監査再開'
+# 監査を再開する対象を全リポジトリの記録から選べるようにするため、回数はリポジトリの外の一か所に置く。
 readonly KN_COMMIT_ATTEMPT_DIR="${HOME}/.claude/kn-commit-audit-attempts"
-# 上限の解除が回数の記録を消すときもロックのファイルが残るようにするため、記録の置き場の外に置く。
+# 回数の記録を順に読む処理が、ロックのファイルを記録として扱わないようにするため、記録の置き場の外に置く。
 readonly KN_COMMIT_ATTEMPT_LOCK_FILE="${KN_COMMIT_ATTEMPT_DIR}.lock"
+# 再開の許可は AI が書けないよう、ユーザーの入力で動くフックだけが書く。
+readonly KN_RESUME_GRANT_DIR="${HOME}/.claude/kn-commit-audit-resume-grants"
+# 使われなかった許可で後から再開できないようにするため、許可を有効とみなす時間 (分) を短くする。
+readonly KN_RESUME_GRANT_TTL_MINUTES=10
 
 readonly KN_AUDIT_LOG_DIR="${HOME}/.claude/audit-logs"
 KN_AUDIT_LOG_FILE="${KN_AUDIT_LOG_DIR}/pre-commit-claude-audit-$(date '+%Y-%m-%d').log"
@@ -25,7 +29,10 @@ readonly KN_FINDING_ID_PATTERN="[0-9a-f]{${KN_FINDING_ID_LENGTH}}"
 
 readonly KN_COMMIT_HANDOFF_BAN='コミットは、今のセッションの AI ツールから実行します。ユーザーがコマンドを頼んだときを除き、監査を通せないときも、コミットのコマンドをユーザーに渡して実行を頼まないでください。'
 readonly KN_AUDIT_FAILURE_INSTRUCTION='表示した原因を解消してから、もう一度コミットしてください。同じ原因で続けて監査不能になったら、コミットを繰り返さず、ユーザーに報告してください。'
-readonly KN_LIMIT_REACHED_INSTRUCTION="コミット前の監査を ${KN_MAX_COMMIT_ATTEMPTS} 回通せませんでした。修正と再コミットを止め、残っている指摘と、ルールの修正を含む方針の見直しの案をユーザーに相談してください。上限の解除をユーザーに依頼するときは、残っている指摘が妥当でないことを、根拠となる条文を挙げて示してください。妥当でないことを示せない指摘があるときは、その指摘の根拠のルールの修正か、指摘への修正のしかたの見直しを提案してください。コミットを再開できるのは、ユーザーが AI ツールの入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力したあとです。${KN_COMMIT_HANDOFF_BAN}"
+readonly KN_LIMIT_REACHED_INSTRUCTION="コミット前の監査を ${KN_MAX_COMMIT_ATTEMPTS} 回通せなかったため、コミットを止めています。修正と再コミットを止め、共通ルールの principles.md の「ルール違反への対応」に従ってください。対象と指摘の概要は、フックがユーザーに直接通知します。${KN_COMMIT_HANDOFF_BAN}"
+readonly KN_LIMIT_NOTICE_FAILURE_INSTRUCTION='上限の通知を作れなかったため、上限に達したことと残っている指摘を、あなたがユーザーに伝えてください。'
+# 上限の通知を簡潔にするため、通知に並べる指摘の数を絞る。
+readonly KN_NOTICE_MAX_FINDINGS=5
 
 # 開いているファイルディスクリプタを排他ロックする。引数は、番号と、ほかが持っているときに待つ (wait) か待たない (try) か。ロックできたら 0、待たずにロックできなければ 1、失敗したら 2 を返す。
 kn_lock_fd() {
@@ -271,34 +278,69 @@ kn_read_commit_attempts() {
     printf '0'
     return 0
   fi
-  read -r count counted_content counted_call_id < "$count_path" || return 1
+  read -r count counted_content counted_call_id _ < "$count_path" || return 1
   [[ "$count" =~ ^[0-9]+$ ]] || return 1
   printf '%s %s %s' "$count" "$counted_content" "$counted_call_id"
 }
 
-# 並列の監査と別のセッションが回数の記録を同時に書き換えないように、記録のロックをファイルディスクリプタ 6 で持つ。ロックはプロセスの終了で外れるため、サブシェルの中で呼ぶ。
+# 並列の監査と別の会話が回数の記録を同時に書き換えないように、記録のロックをファイルディスクリプタ 6 で持つ。ロックはプロセスの終了で外れるため、サブシェルの中で呼ぶ。
 kn_lock_commit_attempts() {
   mkdir -p "$KN_COMMIT_ATTEMPT_DIR" || return 1
   exec 6> "$KN_COMMIT_ATTEMPT_LOCK_FILE" || return 1
   kn_lock_fd 6 wait
 }
 
-# ルール違反で拒否するコミットを回数に数え、数えたあとの回数を返す。引数は、Bash の呼び出しの ID と、審査した HEAD とステージ内容のツリー。コミット先のリポジトリの中で呼ぶ。
+# 今のワークツリーの回数の記録を書く。1 行目に回数・HEAD とステージ内容・Bash の呼び出しの ID・会話の ID・ワークツリーの場所を、2 行目からは指摘の 1 行の説明を書く。
+# 引数は、回数、HEAD とステージ内容、Bash の呼び出しの ID、会話の ID、指摘の 1 行の説明 (改行区切り)。記録のロックを持って、コミット先のリポジトリの中で呼ぶ。
+kn_write_commit_attempts() {
+  local count_path worktree writing_path
+  count_path=$(kn_build_attempt_count_path) || return 1
+  worktree=$(git rev-parse --show-toplevel) || return 1
+  # ロックを取らずに読む側が書きかけの記録を読まないようにするため、別のファイルに書いてから置き換える。
+  writing_path="${KN_COMMIT_ATTEMPT_DIR}.writing"
+  { printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$4" "$worktree" && printf '%s' "${5:+$5$'\n'}"; } > "$writing_path" \
+    && mv "$writing_path" "$count_path"
+}
+
+# 今のワークツリーの記録に書かれた指摘の 1 行の説明を返す。記録が無ければ何も返さない。コミット先のリポジトリの中で呼ぶ。
+kn_read_counted_findings() {
+  local count_path
+  count_path=$(kn_build_attempt_count_path) || return 1
+  [ -e "$count_path" ] || return 0
+  tail -n +2 "$count_path"
+}
+
+# ルール違反で拒否するコミットを回数に数え、数えたあとの回数を返す。引数は、Bash の呼び出しの ID、審査した HEAD、ステージ内容のツリー、会話の ID、指摘の 1 行の説明 (改行区切り)。コミット先のリポジトリの中で呼ぶ。
 # 監査エージェントと機械の監査の指摘が重なる呼び出しと、保存した監査の結果を再利用する再コミットを重ねて数えないように、同じ HEAD とステージ内容は 1 回だけ数える。
 kn_count_rejected_commit() (
-  call_id="$1" content="$2-$3"
-  count_path=$(kn_build_attempt_count_path) || exit 1
+  call_id="$1" content="$2-$3" session_id="$4" findings="$5"
   kn_lock_commit_attempts || exit 1
   record=$(kn_read_commit_attempts) || exit 1
-  read -r count counted_content _ <<< "$record"
-  # 上限に達した記録を書き換えると、上限に達した呼び出しを見分けられなくなるため、上限からは数えない。
-  if [ "$count" -lt "$KN_MAX_COMMIT_ATTEMPTS" ] && [ "$content" != "$counted_content" ]; then
+  read -r count counted_content counted_call_id <<< "$record"
+  if [ "$content" = "$counted_content" ]; then
+    # 機械の監査と Claude の監査の指摘を両方残すため、同じ内容の指摘は書き足す。
+    previous_findings=$(kn_read_counted_findings) || exit 1
+    findings=$(printf '%s\n%s\n' "$previous_findings" "$findings" | awk 'NF && !seen[$0]++') || exit 1
+  elif [ "$count" -lt "$KN_MAX_COMMIT_ATTEMPTS" ]; then
     count=$(( count + 1 ))
-    # ロックを取らずに読む側が書きかけの記録を読まないようにするため、別のファイルに書いてから置き換える。
-    writing_path="${KN_COMMIT_ATTEMPT_DIR}.writing"
-    printf '%s %s %s\n' "$count" "$content" "$call_id" > "$writing_path" && mv "$writing_path" "$count_path" || exit 1
+    counted_content="$content"
+    counted_call_id="$call_id"
+  else
+    # 上限に達した時点の記録を残すため、上限からは数えた内容を書き換えない。
+    findings=$(kn_read_counted_findings) || exit 1
   fi
+  # 監査の再開を、最後に拒否された会話からできるようにするため、会話の ID は拒否のたびに書き換える。
+  kn_write_commit_attempts "$count" "$counted_content" "$counted_call_id" "$session_id" "$findings" || exit 1
   printf '%s' "$count"
+)
+
+# 上限に達した今のワークツリーの記録を、今の会話に紐付ける。引数は、会話の ID。コミット先のリポジトリの中で呼ぶ。
+kn_bind_limited_attempts_to_session() (
+  kn_lock_commit_attempts || exit 1
+  record=$(kn_read_commit_attempts) || exit 1
+  read -r count counted_content counted_call_id <<< "$record"
+  findings=$(kn_read_counted_findings) || exit 1
+  kn_write_commit_attempts "$count" "$counted_content" "$counted_call_id" "$1" "$findings"
 )
 
 # 今のワークツリーのコミットの試行の回数を消す。コミット先のリポジトリの中で呼ぶ。
@@ -309,20 +351,140 @@ kn_clear_commit_attempts() (
   rm -f "$count_path"
 )
 
-# 上限に達したワークツリーと、記録が読めないワークツリーの、コミットの試行の回数を消す。ほかのセッションが上限の手前まで数えた回数は残す。
-kn_clear_limited_commit_attempts() (
-  [ -d "$KN_COMMIT_ATTEMPT_DIR" ] || exit 0
-  kn_lock_commit_attempts || exit 1
+readonly KN_RESUME_NO_TARGET=1
+readonly KN_RESUME_FAILED=2
+readonly KN_RESUME_AMBIGUOUS=3
+readonly KN_RESUME_NOT_GRANTED=4
+
+# 回数の記録が、指定した会話で上限に達したものなら、ワークツリーの場所を返して 0、ほかの記録なら 1、読めないか回数が数でなければ 2 を返す。引数は、記録のファイルの場所と、会話の ID。
+kn_read_limited_worktree() {
+  local count counted_session worktree
+  read -r count _ _ counted_session worktree < "$1" && [[ "$count" =~ ^[0-9]+$ ]] || return 2
+  [ "$count" -ge "$KN_MAX_COMMIT_ATTEMPTS" ] && [ "$counted_session" = "$2" ] || return 1
+  printf '%s' "$worktree"
+}
+
+# 再開の許可を発行し、許可の ID を返す。引数は、会話の ID と、許可する対象 (記録のファイルの場所とワークツリーの場所をタブで区切った行) を 1 つ以上。記録のロックを持って呼ぶ。
+kn_issue_resume_grant() {
+  local session_id="$1" grant_path
+  shift
+  mkdir -p "$KN_RESUME_GRANT_DIR" || return 1
+  # 使われなかった許可が溜まり続けるのを防ぐため、有効期限を過ぎた許可を消す。
+  find "$KN_RESUME_GRANT_DIR" -type f -mmin "+${KN_RESUME_GRANT_TTL_MINUTES}" -delete || return 1
+  grant_path=$(mktemp "${KN_RESUME_GRANT_DIR}/XXXXXXXXXXXX") || return 1
+  printf '%s\n' "$session_id" "$@" > "$grant_path" || return 1
+  printf '%s' "${grant_path##*/}"
+}
+
+# 会話に紐付いた、上限に達したワークツリーが 1 つだけなら、そのコミットの試行の回数を消し、ワークツリーの場所を返す。引数は、会話の ID と、対象を指定するときの記録のファイルの場所 (指定しないときは空)。
+# 対象が無ければ KN_RESUME_NO_TARGET、記録を扱えなければ KN_RESUME_FAILED を返す。
+# 複数あれば、再開の許可を発行し、1 行目に許可の ID、2 行目からワークツリーの場所を 1 行に 1 つ返して KN_RESUME_AMBIGUOUS を返す。
+kn_resume_limited_attempts() (
+  session_id="$1" requested_record="$2"
+  [ -d "$KN_COMMIT_ATTEMPT_DIR" ] || exit "$KN_RESUME_NO_TARGET"
+  kn_lock_commit_attempts || exit "$KN_RESUME_FAILED"
+  matched_records=()
+  matched_worktrees=()
   for count_path in "$KN_COMMIT_ATTEMPT_DIR"/*; do
     [ -e "$count_path" ] || continue
-    if read -r count _ < "$count_path" && [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -lt "$KN_MAX_COMMIT_ATTEMPTS" ]; then
-      continue
-    fi
-    rm -f "$count_path" || exit 1
+    [ -z "$requested_record" ] || [ "$count_path" = "$requested_record" ] || continue
+    worktree=$(kn_read_limited_worktree "$count_path" "$session_id")
+    case $? in
+      0) ;;
+      1) continue ;;
+      # 壊れた記録はどの会話のものか分からないため、対象を指定したときだけ消す。
+      *) [ -n "$requested_record" ] || continue ;;
+    esac
+    matched_records+=("$count_path")
+    matched_worktrees+=("$worktree")
   done
+  case "${#matched_records[@]}" in
+    0) exit "$KN_RESUME_NO_TARGET" ;;
+    1)
+      rm -f "${matched_records[0]}" || exit "$KN_RESUME_FAILED"
+      printf '%s' "${matched_worktrees[0]}"
+      ;;
+    *)
+      grant_targets=()
+      for index in "${!matched_records[@]}"; do
+        grant_targets+=("${matched_records[index]}"$'\t'"${matched_worktrees[index]}")
+      done
+      grant_id=$(kn_issue_resume_grant "$session_id" "${grant_targets[@]}") || exit "$KN_RESUME_FAILED"
+      printf '%s\n' "$grant_id" "${matched_worktrees[@]}"
+      exit "$KN_RESUME_AMBIGUOUS"
+      ;;
+  esac
 )
 
-# ユーザーが入力した文を標準入力の JSON から取り出し、前後の空白を除いて返す。Claude Code と Codex の UserPromptSubmit は、どちらも prompt に入力を渡す。ツールの入力の形が変わるときは、この関数だけを直す。
+# 再開の許可に載っているワークツリーのコミットの試行の回数を消し、許可を使い切る。引数は、許可の ID と、1 つ以上のワークツリーの場所。
+# 許可が無いか期限を過ぎていれば KN_RESUME_NO_TARGET、指定した場所のどれかを再開できなければ KN_RESUME_NOT_GRANTED を返し、どちらも回数と許可を変えない。記録を扱えなければ KN_RESUME_FAILED を返す。
+kn_resume_granted_attempts() (
+  grant_id="$1"
+  shift
+  [[ "$grant_id" =~ ^[[:alnum:]]+$ ]] || exit "$KN_RESUME_NO_TARGET"
+  grant_path="${KN_RESUME_GRANT_DIR}/${grant_id}"
+  kn_lock_commit_attempts || exit "$KN_RESUME_FAILED"
+  [ -n "$(find "$grant_path" -mmin "-${KN_RESUME_GRANT_TTL_MINUTES}" 2>/dev/null)" ] || exit "$KN_RESUME_NO_TARGET"
+  session_id=$(head -n 1 "$grant_path") || exit "$KN_RESUME_FAILED"
+  granted_records=()
+  for requested_worktree in "$@"; do
+    record_path=$(awk -F '\t' -v worktree="$requested_worktree" 'NR > 1 && $2 == worktree { print $1 }' "$grant_path") || exit "$KN_RESUME_FAILED"
+    [ -n "$record_path" ] && [ -e "$record_path" ] || exit "$KN_RESUME_NOT_GRANTED"
+    # 別の会話が対象のコミットを試したあとは、その会話のユーザーの入力で再開するため、会話が変わった記録は消さない。
+    kn_read_limited_worktree "$record_path" "$session_id" > /dev/null
+    case $? in
+      0) granted_records+=("$record_path") ;;
+      1) exit "$KN_RESUME_NOT_GRANTED" ;;
+      *) exit "$KN_RESUME_FAILED" ;;
+    esac
+  done
+  rm -f "${granted_records[@]}" "$grant_path" || exit "$KN_RESUME_FAILED"
+)
+
+# 監査を再開したことを伝える文を返す。引数は、再開したワークツリーの場所を 1 つ以上。
+kn_print_resume_result() {
+  printf 'コミット前の監査を再開した。次のワークツリーのコミットの試行の回数を 0 に戻した。指摘の承認と監査の省略はしていない。\n'
+  printf '%s\n' "$@"
+}
+
+# 上限に達したことをユーザーに直接通知する文を返す。引数は、対象リポジトリと、監査の再開のほかにコミットできる方法の案内 (無ければ空)。コミット先のリポジトリの中で呼ぶ。
+kn_build_limit_notice() {
+  local worktree findings total
+  worktree=$(git rev-parse --show-toplevel) || return 1
+  findings=$(kn_read_counted_findings) || return 1
+  printf 'コミット前の監査が上限 (%d 回) に達したため、コミットを止めました。\n対象リポジトリ: %s\nワークツリー: %s\n' "$KN_MAX_COMMIT_ATTEMPTS" "$1" "$worktree"
+  if [ -z "$findings" ]; then
+    printf '残っている指摘: 取得できませんでした。\n'
+  else
+    total=$(grep -c '' <<< "$findings")
+    printf '残っている指摘 (%d 件):\n' "$total"
+    head -n "$KN_NOTICE_MAX_FINDINGS" <<< "$findings"
+    [ "$total" -le "$KN_NOTICE_MAX_FINDINGS" ] || printf 'ほか %d 件\n' "$(( total - KN_NOTICE_MAX_FINDINGS ))"
+  fi
+  printf '指摘の詳細: %s の監査ログ\n%s' "$KN_AUDIT_LOG_DIR" "${2:+$2$'\n'}"
+  printf 'AI の対応方針に同意するときは「%s」とだけ入力してください。指摘の承認や監査の省略にはなりません。' "$KN_AUDIT_RESUME_PHRASE"
+}
+
+# 上限に達した拒否を出力して終了する。AI に返す理由と、ユーザーに直接表示する通知 (systemMessage) を分けた PreToolUse の出力にする。通知を作れないときは、監査ログに書き、AI がユーザーに伝える指示を理由に足して拒否する。
+# 引数は、拒否の理由、対象リポジトリ、監査の再開のほかにコミットできる方法の案内 (無ければ省略)。コミット先のリポジトリの中で呼ぶ。
+kn_deny_at_attempt_limit() {
+  local reason="$1" repo_name="$2" notice
+  notice=$(kn_build_limit_notice "$repo_name" "${3:-}") \
+    && jq -nc --arg reason "$reason" --arg notice "$notice" \
+      '{systemMessage: $notice, hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $reason}}' \
+    && exit 0
+  kn_log_audit_failure "$repo_name" '上限の通知を作れない。'
+  printf '%s\n%s\n' "$reason" "$KN_LIMIT_NOTICE_FAILURE_INSTRUCTION" >&2
+  exit 2
+}
+
+# フックの入力 (JSON) を標準入力から受け取り、会話の ID を返す。
+kn_read_session_id() {
+  jq -er '.session_id | select(type == "string" and test("^[^[:space:]]+$"))'
+}
+
+# ユーザーが入力した文を標準入力の JSON から取り出し、日本語の入力で打った全角の空白を半角にして、前後の空白を除いて返す。Claude Code と Codex の UserPromptSubmit は、どちらも prompt に入力を渡す。ツールの入力の形が変わるときは、この関数だけを直す。
+# サブエージェントに AI が渡した入力は、ユーザーの入力ではないため、サブエージェントの ID (agent_id) があるときは空を返す。
 kn_read_user_prompt() {
-  jq -r '.prompt | gsub("^\\s+|\\s+$"; "")'
+  jq -r 'if .agent_id then "" else .prompt | gsub("　"; " ") | gsub("^\\s+|\\s+$"; "") end'
 }

@@ -162,17 +162,21 @@ describe_next_action() {
   fi
 }
 
+# コミットを拒否して終了する。引数は、拒否の理由。
+block_commit() {
+  printf '%s\n' "$1" >&2
+  exit 2
+}
+
 fail_closed() {
   audit_outcome="監査基盤の障害${counted_note}"
   kn_log_audit_failure "$repo_name" "$1"
-  printf '⚠️  pre-commit-claude-audit: %s 監査不能のため fail-safe で commit ブロック。%s\n' "$1" "$(describe_next_action "$KN_AUDIT_FAILURE_INSTRUCTION")" >&2
-  exit 2
+  block_commit "⚠️  pre-commit-claude-audit: $1 監査不能のため fail-safe で commit ブロック。$(describe_next_action "$KN_AUDIT_FAILURE_INSTRUCTION")"
 }
 
 reject_command() {
   audit_outcome="監査の指摘以外の理由で拒否"
-  printf '\n❌ pre-commit-claude-audit: %s %s\n' "$1" "$(describe_next_action '')" >&2
-  exit 2
+  block_commit "❌ pre-commit-claude-audit: $1 $(describe_next_action '')"
 }
 
 # 前回の審査から変わっていないステージ内容で、前回の審査の指摘がすべて確認の要る指摘で、すべて承認されているなら 0 を返す。ユーザーの承認のあとの再コミットが、試行の上限に止められないようにするための判定で、審査自体は省略しない。コミット先のリポジトリの中で呼ぶ。
@@ -197,16 +201,20 @@ is_unchanged_and_fully_approved() {
 check_attempt_limit() {
   local record counted_call_id
   record=$(kn_read_commit_attempts) \
-    || fail_closed "コミットの試行の回数の記録が読めない。ユーザーが AI ツールの入力欄に「${KN_LIMIT_RELEASE_PHRASE}」とだけ入力すると、記録を消せる。"
+    || fail_closed "コミットの試行の回数の記録が読めない。ユーザーが AI ツールの入力欄に「${KN_AUDIT_RESUME_PHRASE} ${PWD}」と入力すると、記録を消せる。"
   read -r commit_attempts _ counted_call_id <<< "$record"
   if is_at_attempt_limit && [ "$counted_call_id" != "$tool_use_id" ] && ! is_unchanged_and_fully_approved; then
-    reject_command 'コミットを止めた。'
+    kn_bind_limited_attempts_to_session "$session_id" || fail_closed "コミットの試行の回数の記録 (${KN_COMMIT_ATTEMPT_DIR}) を書けない。"
+    audit_outcome="監査の指摘以外の理由で拒否"
+    kn_deny_at_attempt_limit "❌ pre-commit-claude-audit: コミットを止めた。 ${KN_LIMIT_REACHED_INSTRUCTION}" "$repo_name"
   fi
 }
 
-# ルール違反の指摘があるコミットを、コミットの試行の回数に数える。
+# ルール違反の指摘があるコミットを、コミットの試行の回数に数える。引数は、残っている指摘 (JSON)。
 count_rejected_commit() {
-  commit_attempts=$(kn_count_rejected_commit "$tool_use_id" "$head_commit" "$staged_tree") \
+  local findings
+  findings=$(printf '%s' "$1" | jq -c 'map(del(.approval_id))' | format_finding_summary) || fail_closed '指摘の概要を作れない。'
+  commit_attempts=$(kn_count_rejected_commit "$tool_use_id" "$head_commit" "$staged_tree" "$session_id" "$findings") \
     || fail_closed "コミットの試行の回数を記録 (${KN_COMMIT_ATTEMPT_DIR}) に書けない。"
   counted_note=" / ルール違反あり、試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS}"
 }
@@ -686,7 +694,7 @@ format_findings() {
 
 # 理由の後半は読まれにくいため、指摘ごとの 1 行の一覧を詳細より前に出す。承認が要る指摘には、承認 ID を付ける。
 format_finding_summary() {
-  jq -r '.[] | "- \(if .approval_id then "[承認 ID: \(.approval_id)] " else "" end)\(.file):\(.line)  " + ([.bases[] | "[\(.auditor)] \(.rule)"] | join(" / "))'
+  jq -r '.[] | "- \(if .approval_id then "[承認 ID: \(.approval_id)] " else "" end)\(.file):\(.line)  " + ([.bases[] | "[\(.auditor)] \(.rule | gsub("\\s+"; " "))"] | join(" / "))'
 }
 
 # 監査していない内容のコミットを通さないため、監査した HEAD とステージ内容が、今コミットする内容と同じかを確かめる。
@@ -713,6 +721,12 @@ emit_decision() {
     needs_approval) audit_outcome="ルール違反で承認待ち" ;;
   esac
   audit_outcome+="$counted_note"
+  # 確認が要る指摘だけなら、承認すると再開せずにコミットできるため、通知で承認も案内する。
+  local approval_hint=""
+  [ "$log_decision" != "needs_approval" ] || approval_hint='指摘に問題がなければ、AI が示す方法で承認すると、監査を再開せずにコミットできます。'
+  if is_at_attempt_limit; then
+    kn_deny_at_attempt_limit "$reason" "$repo_name" "$approval_hint"
+  fi
   jq -nc --arg d "$decision" --arg r "$reason" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}}'
   exit 0
 }
@@ -769,6 +783,7 @@ if ! kn_is_audit_target "$repos_config" "$repo_name"; then
   exit 0
 fi
 tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
+session_id=$(printf '%s' "$input" | kn_read_session_id) || fail_closed '入力の JSON に会話の ID (session_id) が無い。'
 check_attempt_limit
 reject_staging_with_commit
 git_dir=$(git rev-parse --path-format=absolute --git-dir) || fail_closed 'commit 先の git ディレクトリを求められない。'
@@ -893,7 +908,7 @@ all_findings=$(printf '%s' "$auditors" | merge_audit_findings) || fail_closed "�
 findings_count=$(printf '%s' "$all_findings" | jq 'length')
 if [ -n "$audit_failure" ]; then
   [ "$findings_count" -eq 0 ] && fail_closed "$audit_failure"
-  count_rejected_commit
+  count_rejected_commit "$all_findings"
   log_audit_entry "incomplete" "$repo_name" "$all_findings" || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
   fail_closed "${audit_failure}
 完了した監査がルール違反を指摘したため、コミットの試行に数えた (試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS})。指摘 ${findings_count} 件 (全文: ${KN_AUDIT_LOG_FILE}):
@@ -934,7 +949,9 @@ if [ "$autofix_count" -eq 0 ] && [ "$unapproved_count" -eq 0 ]; then
   audit_outcome="確認が要る指摘はすべて承認済み"
   exit 0
 fi
-count_rejected_commit
+unresolved_findings=$(jq -nc --argjson autofix "$autofix" --argjson unapproved "$unapproved_findings" '$autofix + $unapproved') \
+  || fail_closed '残っている指摘を求められない。'
+count_rejected_commit "$unresolved_findings"
 
 # 相談には残っている指摘のすべてが要るため、上限に達した試行の拒否は、すべての指摘を返す。
 if [ "$autofix_count" -gt 0 ] && is_at_attempt_limit; then
@@ -968,6 +985,6 @@ reason=$(
   printf '%s' "$unapproved_findings" | format_finding_summary
   printf '\n\n'
   printf '%s' "$unapproved_findings" | format_findings
-  printf '\n\n%s' "$KN_COMMIT_HANDOFF_BAN"
+  printf '\n\n%s' "$(describe_next_action '')"
 )
 emit_decision "deny" "$reason" "needs_approval"

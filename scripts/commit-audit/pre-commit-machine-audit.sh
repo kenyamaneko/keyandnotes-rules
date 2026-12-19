@@ -49,6 +49,7 @@ repos_config=$(kn_load_repos_config "$REPOS_CONFIG_FILE") || fail_closed "$repos
 repo_name=$(kn_repo_name "$PWD")
 kn_is_audit_target "$repos_config" "$repo_name" || exit 0
 tool_use_id=$(printf '%s' "$input" | jq -er '.tool_use_id') || fail_closed '入力の JSON に Bash の呼び出しの ID が無い。'
+session_id=$(printf '%s' "$input" | kn_read_session_id) || fail_closed '入力の JSON に会話の ID (session_id) が無い。'
 
 staged=$(kn_list_staged_files "$KN_AUDITED_CHANGE_TYPES" 2>/dev/null)
 # AGENTS.md は削除・リンクの置き換え・名前の変更も禁止するため、すべての変更を対象にする。
@@ -159,12 +160,17 @@ fi
 # HARD があれば block する (SOFT も併せて表示)。
 if [ "$hard_n" -gt 0 ]; then
   staged_tree=$(kn_write_staged_tree) || fail_closed 'ステージ内容のツリーを作れない。'
-  commit_attempts=$(kn_count_rejected_commit "$tool_use_id" "$(git rev-parse --verify --quiet HEAD)" "$staged_tree") \
+  findings=$(printf -- '- %s\n' "${hard_violations[@]}" ${soft_violations[@]+"${soft_violations[@]}"})
+  commit_attempts=$(kn_count_rejected_commit "$tool_use_id" "$(git rev-parse --verify --quiet HEAD)" "$staged_tree" "$session_id" "$findings") \
     || fail_closed "コミットの試行の回数を記録 (${KN_COMMIT_ATTEMPT_DIR}) に書けない。"
   kn_append_audit_log_line "$repo_name" "機械の監査: ルール違反で拒否 / HARD ${hard_n} 件 / 試行 ${commit_attempts}/${KN_MAX_COMMIT_ATTEMPTS}" \
     || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
-  {
-    printf '\n❌ pre-commit-machine-audit: HARD 違反 %d 件 / SOFT 違反 %d 件を検出 (target: %s)\n\n' "$hard_n" "$soft_n" "$target_cwd"
+  # 上限の通知から指摘の詳細をたどれるようにするため、指摘も監査ログに書く。
+  while IFS= read -r finding_line; do
+    kn_append_audit_log_line "$repo_name" "機械の監査: 指摘 ${finding_line#- }" || fail_closed "監査ログ (${KN_AUDIT_LOG_FILE}) を書けない。"
+  done <<< "$findings"
+  report=$(
+    printf '❌ pre-commit-machine-audit: HARD 違反 %d 件 / SOFT 違反 %d 件を検出 (target: %s)\n\n' "$hard_n" "$soft_n" "$target_cwd"
     printf '[HARD] commit ブロック対象:\n'
     for v in "${hard_violations[@]}"; do
       printf '  - %s\n' "$v"
@@ -182,7 +188,14 @@ if [ "$hard_n" -gt 0 ]; then
     else
       printf '%s\n' "$KN_COMMIT_HANDOFF_BAN"
     fi
-  } >&2
+  )
+  record=$(kn_read_commit_attempts) || fail_closed "コミットの試行の回数の記録 (${KN_COMMIT_ATTEMPT_DIR}) を読めない。"
+  read -r _ _ counted_call_id <<< "$record"
+  # 再試行で通知を繰り返さないため、上限に達した呼び出しだけで通知する。
+  if [ "$commit_attempts" -ge "$KN_MAX_COMMIT_ATTEMPTS" ] && [ "$counted_call_id" = "$tool_use_id" ]; then
+    kn_deny_at_attempt_limit "$report" "$repo_name"
+  fi
+  printf '\n%s\n' "$report" >&2
   exit 2
 fi
 
