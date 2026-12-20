@@ -296,16 +296,21 @@ kn_lock_pending_findings() {
   kn_lock_fd 5 wait
 }
 
-# セッションの承認待ちの指摘の一覧を、今のワークツリーと別のワークツリーが持っていれば、その場所を返す。持つワークツリーが無ければ何も返さない。一覧が読めなければ 1 を返す。
+# セッションの承認待ちの指摘の一覧を、今のワークツリーと別のワークツリーが持っていて、そのワークツリーの HEAD が指摘を出したときと同じなら、その場所を返す。当たるワークツリーが無ければ何も返さない。一覧が読めなければ 1 を返す。
 # 引数は、セッションのキー。コミット先のリポジトリの中で呼ぶ。
 kn_find_pending_holder() {
-  local pending_path git_dir holder_git_dir
+  local pending_path git_dir holder_git_dir holder_head finding_head
   kn_has_pending_list "$1" || return 0
   pending_path=$(kn_build_pending_path "$1")
   git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
   holder_git_dir=$(jq -er '.git_dir' "$pending_path") || return 1
   # 削除されたワークツリーの指摘は承認してコミットできないため、持つワークツリーとみなさない。
   [ "$holder_git_dir" != "$git_dir" ] && [ -d "$holder_git_dir" ] || return 0
+  finding_head=$(jq -er '.head' "$pending_path") || return 1
+  # コミットが 1 つも無いリポジトリは終了コード 1 で HEAD が取れないため、終了コード 1 はエラーにしない。
+  holder_head=$(git --git-dir="$holder_git_dir" rev-parse --verify --quiet HEAD) || [ "$?" -eq 1 ] || return 1
+  # 指摘を出したあとに HEAD が変わったワークツリーの指摘は承認できないため、持つワークツリーとみなさない。
+  [ "$holder_head" = "$finding_head" ] || return 0
   jq -er '.worktree' "$pending_path"
 }
 
