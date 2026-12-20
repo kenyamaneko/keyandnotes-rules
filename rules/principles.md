@@ -4,7 +4,7 @@
 
 - 本リポジトリ (keyandnotes-rules) の共通ルールは全プロジェクトのベースとして適用される
 - 各リポジトリ固有のルールが共通ルールと重複・衝突する場合は、リポジトリ固有のルールを優先する
-- 共通ルール内では、rules/lang/<lang>.md が coding.md・system-design.md・infra-design.md・testing.md・test-selection.md・test-execution.md を言語ごとに具体化・上書きする。衝突する場合は lang を優先する
+- 共通ルール内では、rules/lang/<lang>.md が coding.md・system-design.md・ui-design.md・infra-design.md・testing.md・test-selection.md・test-execution.md を言語ごとに具体化・上書きする。衝突する場合は lang を優先する
 - rules/cloud/<cloud>.md が infra-design.md をクラウドごとに具体化・上書きする。衝突する場合は cloud を優先する
 
 ## [base] 規約の読み込み
@@ -17,11 +17,15 @@
 
 ## [base] コーディング規約
 
-コーディング規約 (設計思想・コーディング方針・命名規約・ログ方針・ポート番号の割り当て) は coding.md に従う。コード・IaC・ビルドと実行の設定のファイルに適用する。
+コーディング規約 (実装方針・エラー処理・コメント・命名規約・ログ方針) は coding.md に従う。コード・IaC・ビルドと実行の設定のファイルに適用する。
 
 ## [base] システム設計
 
 システム設計 (SOLID 原則・クリーンアーキテクチャと役割の名前・共通化・外部とのデータ変換・バリデーション・データの編集・エラーの伝搬・エラーの型・不変性) は system-design.md に従う。コード・IaC・ビルドと実行の設定のファイルに適用する。
+
+## [base] 画面設計
+
+ui-design.md は、画面を持つシステムを開発するときに限り、作業の前に読む。画面の設計・実装に適用する。
 
 ## [base] データ設計
 
@@ -29,7 +33,7 @@
 
 ## [base] インフラ設計
 
-インフラ設計 (IaC・コスト方針・権限と認証・監視・データ保護・データファイルのバリデーション) は infra-design.md に従う。クラウドごとのサービスの使い分けは rules/cloud/<cloud>.md に従う。IaC・CI の設定・コードのファイルに適用する。
+インフラ設計 (IaC・コスト方針・権限と認証・監視・データ保護・データファイルのバリデーション・開発と CI の実行環境) は infra-design.md に従う。クラウドごとのサービスの使い分けは rules/cloud/<cloud>.md に従う。IaC・CI の設定・コードのファイルに適用する。
 
 ## [base] テスト方針
 

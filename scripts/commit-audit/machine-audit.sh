@@ -71,7 +71,7 @@ kn_collect_machine_findings() {
       *)
         while IFS=$'\t' read -r number text; do
           [ -z "$number" ] && continue
-          kn_add_machine_finding "$f" "$number" obvious low 'coding.md コーディング方針: コメントに ADR・BDR の番号を書かない' \
+          kn_add_machine_finding "$f" "$number" obvious low 'coding.md コメント: コメントに ADR・BDR の番号を書かない' \
             "$text" 'ADR・BDR の番号を参照している。' || return 1
         done < <(grep -E '\b(ADR|BDR)-[0-9]+\b' <<< "$added_lines")
         ;;
