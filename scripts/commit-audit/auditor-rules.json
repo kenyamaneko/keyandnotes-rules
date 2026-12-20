@@ -124,8 +124,7 @@
         "実物を使うテスト": "test_impl",
         "GUI (画面) のテスト": "test_impl",
         "乱数の扱い": "test_impl",
-        "生成AIを呼び出す実装": "test_impl",
-        "アンチパターン": "test_impl"
+        "生成AIを呼び出す実装": "test_impl"
       }
     }
   },
