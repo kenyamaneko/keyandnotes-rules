@@ -200,7 +200,7 @@ is_unchanged_and_fully_approved() {
   state_path="$(git rev-parse --path-format=absolute --git-dir)/${AUDITOR_STATE_FILE_NAME}" || return 1
   [ -f "$state_path" ] || return 1
   tree=$(kn_write_staged_tree) || return 1
-  head_now=$(git rev-parse --verify --quiet HEAD)
+  head_now=$(kn_read_head_commit) || return 1
   auditors=$(jq -c --arg head "$head_now" --arg tree "$tree" '
     select(.head == $head and (.auditors | length > 0) and all(.auditors[]; .status == "done" and .result.tree == $tree))
     | .auditors' "$state_path" 2>/dev/null) || return 1
@@ -731,7 +731,7 @@ describe_finding_in_one_line() {
 # 監査していない内容のコミットを通さないため、監査した HEAD とステージ内容が、今コミットする内容と同じかを確かめる。
 verify_commit_target() {
   local current_head current_tree
-  current_head=$(git rev-parse --verify --quiet HEAD)
+  current_head=$(kn_read_head_commit) || fail_closed 'コミット先の HEAD を読めない。'
   current_tree=$(unset GIT_INDEX_FILE; kn_write_staged_tree) || fail_closed 'コミットするステージ内容のツリーを作れない。'
   [ "$current_head" = "$head_commit" ] && [ "$current_tree" = "$staged_tree" ] \
     || reject_command '監査の途中でステージ内容か HEAD が変わったため、コミットを止めた。もう一度コミットしてください。'
@@ -836,8 +836,7 @@ export_dir=$(mktemp -d) || fail_closed 'ステージした内容を展開する�
 staged_tree=$(kn_write_staged_tree) || fail_closed 'ステージ内容のツリーを作れない。'
 GIT_INDEX_FILE="${export_dir}/index" git read-tree "$staged_tree" 2>"$err_file" || fail_closed "ステージ内容を固定できない。$(head -n "$ERROR_OUTPUT_MAX_LINES" "$err_file" 2>/dev/null)"
 export GIT_INDEX_FILE="${export_dir}/index"
-# コミットが 1 つも無いリポジトリも審査できるようにするため、HEAD が無いときは空文字として扱う。
-head_commit=$(git rev-parse --verify --quiet HEAD)
+head_commit=$(kn_read_head_commit) || fail_closed 'コミット先の HEAD を読めない。'
 
 # 検証と各所の jq が同じ入力を読めるよう、リポジトリの設定を一時ファイルに書き出す。
 config_file=$(mktemp)

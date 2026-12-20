@@ -35,7 +35,7 @@ pending=$(cat "$pending_path") || fail "承認待ちの指摘の一覧 (${pendin
 
 # 承認する指摘が、承認を入力したときのステージ内容と違うものにならないよう、監査したリポジトリの今の HEAD とステージ内容が、指摘を出したときと同じかを確かめる。
 pending_git_dir=$(printf '%s' "$pending" | jq -er '.git_dir') || fail "承認待ちの指摘の一覧 (${pending_path}) の形式が違うため、承認を記録できない。"
-current_head=$(git --git-dir="$pending_git_dir" rev-parse --verify --quiet HEAD)
+current_head=$(kn_read_head_commit --git-dir="$pending_git_dir") || fail "指摘を出したリポジトリ (${pending_git_dir}) の HEAD を読めないため、承認を記録できない。"
 current_tree=$(unset GIT_INDEX_FILE; export GIT_DIR="$pending_git_dir"; kn_write_staged_tree) || fail "指摘を出したリポジトリ (${pending_git_dir}) のステージ内容を読めないため、承認を記録できない。"
 printf '%s' "$pending" | jq -e --arg head "$current_head" --arg tree "$current_tree" '.head == $head and .tree == $tree' >/dev/null \
   || fail '指摘を出したあとに、ステージ内容か HEAD が変わったため、承認を記録しませんでした。コミットをやり直して、新しい指摘に対して入力してください。'
