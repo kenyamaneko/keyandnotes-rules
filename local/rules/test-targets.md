@@ -2,7 +2,7 @@
 
 # keyandnotes-rules テスト対象の定義
 
-## [keyandnotes-rules] 仕様テスト
+## [keyandnotes-rules] ロジックテスト
 
 - コミット前の監査の担当割当
   - **判定**：ルールがコミットするファイルに適用されるかの判定
@@ -14,6 +14,6 @@
 
 なし
 
-## [keyandnotes-rules] 復旧テスト
+## [keyandnotes-rules] リカバリーテスト
 
 なし
