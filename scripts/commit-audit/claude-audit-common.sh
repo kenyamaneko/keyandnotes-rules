@@ -197,6 +197,22 @@ readonly AUDITOR_STATE_FILE_NAME="kn-commit-audit-unit-state.json"
 # 大きい変更の監査が打ち切られないようにするため、Claude の監査のフックの制限時間 (秒) は既定の 600 秒より長くする。
 readonly KN_CLAUDE_AUDIT_TIMEOUT_SECONDS=1800
 
+# git rev-parse --verify --quiet が、指定した名前を解決できないときの終了コード。
+readonly KN_GIT_UNRESOLVED_STATUS=1
+# git show-ref --exists が、指定した参照が無いときの終了コード。
+readonly KN_GIT_REF_MISSING_STATUS=2
+
+# HEAD のコミット ID を返す。コミットが 1 つも無ければ何も返さず 0 を返し、HEAD を読めなければ 1 を返す。引数は、git の全体の指定 (例: --git-dir=...)。指定しないときは、コミット先のリポジトリの中で呼ぶ。
+kn_read_head_commit() {
+  local head_ref
+  git "$@" rev-parse --verify --quiet HEAD && return 0
+  [ "$?" -eq "$KN_GIT_UNRESOLVED_STATUS" ] || return 1
+  # HEAD の参照が壊れているか読めないときも解決できないため、参照が無いことを確かめる。
+  head_ref=$(git "$@" symbolic-ref -q HEAD) || return 1
+  git "$@" show-ref --exists "$head_ref" 2>/dev/null
+  [ "$?" -eq "$KN_GIT_REF_MISSING_STATUS" ]
+}
+
 readonly KN_AUDIT_RECORDS_MISSING=1
 readonly KN_AUDIT_RECORDS_UNREADABLE=2
 
@@ -204,8 +220,7 @@ readonly KN_AUDIT_RECORDS_UNREADABLE=2
 kn_build_audit_record_path() {
   local tree="$1" git_dir head_commit
   git_dir=$(git rev-parse --path-format=absolute --git-dir) || return 1
-  # コミットが 1 つも無いリポジトリでは HEAD が取れないため、空文字にする。
-  head_commit=$(git rev-parse --verify --quiet HEAD)
+  head_commit=$(kn_read_head_commit) || return 1
   printf '%s/%s/%s-%s' "$git_dir" "$KN_AUDIT_RECORD_DIR_NAME" "$head_commit" "$tree"
 }
 
@@ -307,8 +322,7 @@ kn_find_pending_holder() {
   # 削除されたワークツリーの指摘は承認してコミットできないため、持つワークツリーとみなさない。
   [ "$holder_git_dir" != "$git_dir" ] && [ -d "$holder_git_dir" ] || return 0
   finding_head=$(jq -er '.head' "$pending_path") || return 1
-  # コミットが 1 つも無いリポジトリは終了コード 1 で HEAD が取れないため、終了コード 1 はエラーにしない。
-  holder_head=$(git --git-dir="$holder_git_dir" rev-parse --verify --quiet HEAD) || [ "$?" -eq 1 ] || return 1
+  holder_head=$(kn_read_head_commit --git-dir="$holder_git_dir") || return 1
   # 指摘を出したあとに HEAD が変わったワークツリーの指摘は承認できないため、持つワークツリーとみなさない。
   [ "$holder_head" = "$finding_head" ] || return 0
   jq -er '.worktree' "$pending_path"
