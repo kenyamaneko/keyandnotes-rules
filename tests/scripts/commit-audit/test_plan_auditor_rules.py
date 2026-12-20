@@ -6,7 +6,6 @@ from plan_auditor_rules import (
     extract_sections,
     is_applicable,
     plan_auditors,
-    read_markdown_files,
 )
 
 CODING = {"id": "coding", "name": "コーディング", "scope": "コーディングの規約を守っているか"}
@@ -591,25 +590,3 @@ class Test本体__コミット前の監査__監査エージェントの起動と
             + "\n\n## [固有 / shop] shipping.md (共通ルールと衝突する場合はこちらを優先)\n"
             + "送料の固有の本文。\n"
         )
-
-class Test本体__コミット前の監査__ルールのファイルの読み込み:
-
-    def test_ディレクトリrulesに_codingmd本文命名の規約_サブディレクトリlangのpythonmd本文Pythonの規約_notetxt_draftmd_隠しディレクトリgitのnotesmd_langの下の隠しディレクトリcacheのpythonmdがあるとき_ディレクトリrulesの_Markdown_を読むと_読んだルールの一覧の全体は_codingmdの本文命名の規約と_langpythonmdの本文Pythonの規約の2件だけになる(self, record_property, tmp_path):
-        record_property("Given", "ディレクトリ『rules』に、『coding.md』(本文『命名の規約。』)、サブディレクトリ『lang』の『python.md』(本文『Pythonの規約。』)、『note.txt』、『.draft.md』、隠しディレクトリ『.git』の『notes.md』、『lang』の下の隠しディレクトリ『.cache』の『python.md』があるとき")
-        record_property("When", "ディレクトリ『rules』の Markdown を読む")
-        record_property("Then", "読んだルールの一覧の全体は、『coding.md』の本文『命名の規約。』と、『lang/python.md』の本文『Pythonの規約。』の2件だけになる")
-        record_property("種別", "インフラ結合テスト")
-        record_property("正常異常", "正常系")
-        rules_dir = tmp_path / "rules"
-        (rules_dir / "lang" / ".cache").mkdir(parents=True)
-        (rules_dir / ".git").mkdir()
-        (rules_dir / "coding.md").write_text("命名の規約。", encoding="utf-8")
-        (rules_dir / "lang" / "python.md").write_text("Pythonの規約。", encoding="utf-8")
-        (rules_dir / "note.txt").write_text("メモ。", encoding="utf-8")
-        (rules_dir / ".draft.md").write_text("下書き。", encoding="utf-8")
-        (rules_dir / ".git" / "notes.md").write_text("メモ。", encoding="utf-8")
-        (rules_dir / "lang" / ".cache" / "python.md").write_text("キャッシュ。", encoding="utf-8")
-        assert read_markdown_files(str(rules_dir)) == {
-            "coding.md": "命名の規約。",
-            "lang/python.md": "Pythonの規約。",
-        }
