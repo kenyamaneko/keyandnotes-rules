@@ -4,7 +4,7 @@
 
 - 本リポジトリ (keyandnotes-rules) の共通ルールは全プロジェクトのベースとして適用される
 - 各リポジトリ固有のルールが共通ルールと重複・衝突する場合は、リポジトリ固有のルールを優先する
-- 共通ルール内では、rules/lang/<lang>.md が coding.md・system-design.md・infra-design.md・testing.md・test-selection.md を言語ごとに具体化・上書きする。衝突する場合は lang を優先する
+- 共通ルール内では、rules/lang/<lang>.md が coding.md・system-design.md・infra-design.md・testing.md・test-selection.md・test-execution.md を言語ごとに具体化・上書きする。衝突する場合は lang を優先する
 - rules/cloud/<cloud>.md が infra-design.md をクラウドごとに具体化・上書きする。衝突する場合は cloud を優先する
 
 ## [base] 規約の読み込み
@@ -34,7 +34,8 @@
 ## [base] テスト方針
 
 - テストの書き方は testing.md に従う。テストのファイルに適用する
-- テスト対象の選び方と、ローカルで実行するテストは test-selection.md に従う。コードのファイルに適用する
+- テスト対象の選び方は test-selection.md に従う。コードのファイルに適用する
+- テストの実行は test-execution.md に従う。コードのファイルに適用する
 - テストを新しく書くときと、既存テストの命名・構造を直すときは、test-generation のスキルに従う
 
 ## [base] 開発マシンのストレージ管理

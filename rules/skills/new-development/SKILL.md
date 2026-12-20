@@ -7,7 +7,7 @@ description: ユーザーが仕様を渡して新しい開発を始めるとき�
 
 # 新規開発の進め方
 
-始める前に、keyandnotes-rules の infra-design.md・testing.md・test-selection.md を読む。
+始める前に、keyandnotes-rules の infra-design.md・testing.md・test-selection.md・test-execution.md を読む。
 
 ユーザーが仕様を渡して新しい開発を始めるときは、次の順に進める。
 

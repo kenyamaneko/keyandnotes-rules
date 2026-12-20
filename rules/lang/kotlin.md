@@ -22,7 +22,7 @@ paths:
 
 - テストは JUnit5 と AssertJ を用いる
 - コルーチンを含むテストは `kotlinx-coroutines-test` の `runTest` を用いる
-- `androidTest` のテストを Gradle の `connected<バリアント>AndroidTest` で実行するときは、環境変数 `ANDROID_SERIAL` に、testing.md「複数の作業が同時に実行するテスト」で用意したエミュレーターの識別子 (`emulator-<コンソールポート>`) を指定する
+- `androidTest` のテストを Gradle の `connected<バリアント>AndroidTest` で実行するときは、環境変数 `ANDROID_SERIAL` に、test-execution.md「複数の作業が同時に実行するテスト」で用意したエミュレーターの識別子 (`emulator-<コンソールポート>`) を指定する
 - 外部境界 (DB・外部API クライアントなど) のモックは MockK を用いる。suspend 関数は `coEvery` / `coVerify` で扱う
 - データ駆動は `@ParameterizedTest` + `@CsvSource` / `@MethodSource` でケース化する。ケースが1つだけのときは無理に `@ParameterizedTest` 化せず、通常の `@Test` で書く
 - テストの命名は testing.md「テストの命名」を次のとおり割り当てる
