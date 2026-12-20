@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: kenyamaneko/keyandnotes-tools
-          ref: v2.0.0
+          ref: v3.0.0
           path: tools
 
       - name: Setup Python
@@ -107,7 +107,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: kenyamaneko/keyandnotes-tools
-          ref: v2.0.0
+          ref: v3.0.0
           path: tools
 
       - name: Setup Python
