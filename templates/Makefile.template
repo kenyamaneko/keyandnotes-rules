@@ -1,7 +1,7 @@
 .PHONY: test-without-infrastructure test-with-infrastructure
 
 test-without-infrastructure:
-	{{接続先を用意する工程が要らないテストを実行するコマンド}}
+	{{実物を用意する工程が要らないテストを実行するコマンド}}
 
 test-with-infrastructure:
-	{{データベースのコンテナやエミュレーターなど、接続先が要るテストを実行するコマンド}}
+	{{データベースのコンテナやエミュレーターなど、実物の用意が要るテストを実行するコマンド}}

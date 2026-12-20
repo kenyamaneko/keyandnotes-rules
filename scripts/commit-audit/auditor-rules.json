@@ -23,7 +23,7 @@
     {
       "id": "test_design",
       "name": "テスト設計",
-      "scope": "テストの対象、分類、作る範囲の選定。テストやテストのケースが足りないという違反は、根拠が監査参考ルールにあっても返す"
+      "scope": "テストの対象、分類、作成範囲の選定と、テストの実行。テストやテストのケースが足りないという違反は、根拠が監査参考ルールにあっても返す"
     },
     {
       "id": "test_impl",
@@ -100,27 +100,32 @@
     "test-selection.md": {
       "auditor": "test_design"
     },
+    "test-execution.md": {
+      "auditor": "test_design"
+    },
     "testing.md": {
       "split_level": 3,
       "sections": {
         "基本方針": "test_impl",
+        "原則": "test_impl",
+        "結合対象": "test_impl",
         "テストの分類": "test_design",
-        "実行範囲": "test_impl",
-        "大原則": "test_impl",
-        "テストを作る範囲": "test_design",
-        "乱数の扱い": "test_impl",
-        "アンチパターン": "test_impl",
-        "テストの命名": "test_impl",
-        "ケースの書き方": "test_impl",
+        "仕様テスト": "test_design",
+        "シナリオテスト": "test_impl",
+        "保護テスト": "test_impl",
+        "復旧テスト": "test_design",
+        "テストの作成範囲": "test_design",
+        "命名の目的": "test_impl",
+        "テスト名の構造": "test_impl",
         "機能の分類": "test_impl",
         "テストケースカタログの生成": "test_impl",
-        "入口と結果の確認": "test_impl",
-        "保護テストの確かめ方": "test_impl",
-        "復旧テストの確かめ方": "test_design",
-        "接続先が使えない環境での扱い": "test_impl",
-        "複数の作業が同時に実行するテスト": "test_impl",
-        "シナリオテスト": "test_impl",
-        "GUI (画面) のテスト": "test_impl"
+        "テストケースの書き方": "test_impl",
+        "Given / When / Then": "test_impl",
+        "実物を使うテスト": "test_impl",
+        "GUI (画面) のテスト": "test_impl",
+        "乱数の扱い": "test_impl",
+        "生成AIを呼び出す実装": "test_impl",
+        "アンチパターン": "test_impl"
       }
     }
   },
@@ -158,17 +163,20 @@
     },
     "test_design": {
       "testing.md": [
-        "実行範囲",
-        "大原則",
+        "結合対象",
+        "原則",
         "シナリオテスト",
-        "GUI (画面) のテスト"
+        "保護テスト",
+        "GUI (画面) のテスト",
+        "生成AIを呼び出す実装"
       ]
     },
     "test_impl": {
       "testing.md": [
         "テストの分類",
-        "テストを作る範囲",
-        "復旧テストの確かめ方"
+        "仕様テスト",
+        "テストの作成範囲",
+        "復旧テスト"
       ],
       "test-selection.md": "all",
       "documentation.md": [
