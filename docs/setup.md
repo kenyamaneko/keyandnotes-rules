@@ -29,7 +29,7 @@
 共通のパス指定付きルールかスキルを追加・移動・削除したあとと、登録するフックを追加・変更・削除したあとは、この手順を実行し直す。
 共通ルールのファイルか見出しを追加・削除・名前変更したときは、`scripts/commit-audit/auditor-rules.json` の監査担当ルール対応表も直す。直さないと、すべてのリポジトリのコミット前の監査が失敗する。
 
-このリポジトリの固有ルールは `local/rules/` に置く。Claude Code はプロジェクトの `.claude/rules/local` のリンクから読み込み、Codex は生成された利用者の指示ファイルに従って読む。
+このリポジトリの固有ルールは `local/rules/` に置く。Claude Code はプロジェクトの `.claude/rules/local` のリンクから読み込み、Codex は生成されたユーザーの指示ファイルに従って読む。
 
 1. ターミナルで、このリポジトリをクローンしたフォルダに移動する。置き換える値は、`git clone` を実行したフォルダの中にある `keyandnotes-rules` フォルダの場所である。
 
@@ -90,7 +90,7 @@
 管理対象リポジトリごとに、Codex の権限プロファイルを使って `rules` フォルダを読み取り専用にする。このリポジトリの権限プロファイルでは `local/rules` と `.claude/rules` も読み取り専用にする。ファイル編集やシェルのコマンドが書き込み権限を要するときは、ユーザーが承認する。
 
 - `git pull` などの Git の操作で `rules` フォルダの内容が変わるときも承認が要る
-- 利用者やプロジェクトの Codex 設定に `sandbox_mode` や `sandbox_workspace_write` があるときは、権限プロファイルに移行する。詳しくは [Codex の権限プロファイル](https://developers.openai.com/codex/permissions) を参照する
+- ユーザーやプロジェクトの Codex 設定に `sandbox_mode` や `sandbox_workspace_write` があるときは、権限プロファイルに移行する。詳しくは [Codex の権限プロファイル](https://developers.openai.com/codex/permissions) を参照する
 - 恒久的に承認したコマンドは、サンドボックスの外で承認なしに実行される。`rules` フォルダを書き換えられるコマンドは、実行するたびに承認する
 - ワークツリーで作業するときは、そのワークツリーを Codex のワークスペースのルートにする。権限プロファイルはワークスペースのルートを基準に適用される
 

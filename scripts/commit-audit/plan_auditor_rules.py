@@ -25,7 +25,7 @@ _PATH_ITEM = re.compile(r'\A\s+-\s+"([^"]*)"\s*\Z')
 
 
 class PlanError(Exception):
-    """利用者に理由を示して終了するエラー。"""
+    """ユーザーに理由を示して終了するエラー。"""
 
 
 def read_globs(path, text):

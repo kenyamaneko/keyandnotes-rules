@@ -81,7 +81,7 @@ elif ! grep -qE '^[[:space:]]*set[[:space:]]*=.*KN_AI_AGENT' "$codex_config_file
 fi
 printf 'Codex の環境変数を設定した: %s\n' "$codex_config_file"
 
-# 共通ルールだけを全リポジトリで読み込ませるため、共通のパス指定付きルールとスキルを利用者の設定のフォルダにリンクする。
+# 共通ルールだけを全リポジトリで読み込ませるため、共通のパス指定付きルールとスキルをユーザーの設定のフォルダにリンクする。
 claude_dir="$(dirname "$settings_file")"
 rules_dir="${main_checkout_dir}/rules"
 rule_links_dir="${claude_dir}/rules/keyandnotes-rules"
@@ -110,7 +110,7 @@ link_skills() {
     # スキルが 1 件も無いときは、展開されないワイルドカードがそのまま渡るため、飛ばす。
     [ -d "$skill" ] || continue
     link="${skills_dir}/$(basename "$skill")"
-    # 利用者が登録した同じ名前のスキルを壊さないため、このリポジトリを指すリンクでないものがあるときは中止する。
+    # ユーザーが登録した同じ名前のスキルを壊さないため、このリポジトリを指すリンクでないものがあるときは中止する。
     if { [ -e "$link" ] || [ -L "$link" ]; } && [[ "$(readlink "$link")" != "${main_checkout_dir}/"* ]]; then
       printf '%s がこのリポジトリへのリンクでないため、スキルのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$link" >&2
       exit 1
@@ -121,7 +121,7 @@ link_skills() {
 }
 
 link_skills "${claude_dir}/skills"
-# Codex は利用者のスキルを CODEX_HOME でなくホームフォルダの下から読むため、リンク先は HOME を基準にする。
+# Codex はユーザーのスキルを CODEX_HOME でなくホームフォルダの下から読むため、リンク先は HOME を基準にする。
 link_skills "${HOME}/.agents/skills"
 
 # どのリポジトリの git commit にも、コミット前の監査を通ったかの確認を効かせるため、git のフックの置き場を全リポジトリ共通で指定する。
@@ -130,7 +130,7 @@ printf 'git のフックの置き場を登録した: %s\n' "${scripts_dir}/git-h
 
 # Codex が、どのリポジトリやワークツリーからでも同じ場所で共通ルールを読めるようにする。
 rules_repo_link="${HOME}/.keyandnotes-rules"
-# 利用者の同じ名前のファイルやフォルダを壊さないため、リンクでないものがあるときは中止する。
+# ユーザーの同じ名前のファイルやフォルダを壊さないため、リンクでないものがあるときは中止する。
 if [ -e "$rules_repo_link" ] && [ ! -L "$rules_repo_link" ]; then
   printf '%s がリンクでないため、共通ルールのリポジトリへのリンクを作れない。名前を変えるか移してから、実行し直す。\n' "$rules_repo_link" >&2
   exit 1
