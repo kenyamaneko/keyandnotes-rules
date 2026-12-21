@@ -114,10 +114,10 @@
         "原則": "test_impl",
         "結合対象": "test_impl",
         "テストの分類": "test_design",
-        "仕様テスト": "test_design",
+        "ロジックテスト": "test_design",
         "シナリオテスト": "test_impl",
-        "保護テスト": "test_impl",
-        "復旧テスト": "test_design",
+        "クリティカルテスト": "test_impl",
+        "リカバリーテスト": "test_design",
         "テストの作成範囲": "test_design",
         "命名の目的": "test_impl",
         "テスト名の構造": "test_impl",
@@ -169,7 +169,7 @@
         "結合対象",
         "原則",
         "シナリオテスト",
-        "保護テスト",
+        "クリティカルテスト",
         "GUI (画面) のテスト",
         "生成AIを呼び出す実装"
       ]
@@ -177,9 +177,9 @@
     "test_impl": {
       "testing.md": [
         "テストの分類",
-        "仕様テスト",
+        "ロジックテスト",
         "テストの作成範囲",
-        "復旧テスト"
+        "リカバリーテスト"
       ],
       "test-selection.md": "all",
       "documentation.md": [
