@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 共通ルールから、Codex が会話の開始時に読み込む利用者の指示ファイル (既定は ~/.codex/AGENTS.md) を生成する。
+# 共通ルールから、Codex が会話の開始時に読み込むユーザーの指示ファイル (既定は ~/.codex/AGENTS.md) を生成する。
 
 set -euo pipefail
 
@@ -28,7 +28,7 @@ if grep -qE '(^|[[:space:]])@[A-Za-z0-9._~/-]+\.md' "$principles_file"; then
 fi
 # Codex は AGENTS.override.md があると AGENTS.md を読まない。
 [ ! -s "$override_file" ] || fail "${override_file} があると Codex は共通ルールを読み込まない。ファイルを移してから、実行し直す。"
-# 利用者が自分で書いた指示ファイルは上書きしない。
+# ユーザーが自分で書いた指示ファイルは上書きしない。
 if [ -e "$instructions_file" ] || [ -L "$instructions_file" ]; then
   if [ -L "$instructions_file" ] || [ "$(head -n 1 "$instructions_file")" != "$GENERATED_MARKER" ]; then
     fail "${instructions_file} は keyandnotes-rules が生成したファイルでないため、上書きしない。内容を移してファイルを無くしてから、実行し直す。"
