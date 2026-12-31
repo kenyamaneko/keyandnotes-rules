@@ -21,7 +21,7 @@ readonly KN_AUDIT_LOG_DIR="${HOME}/.claude/audit-logs"
 KN_AUDIT_LOG_FILE="${KN_AUDIT_LOG_DIR}/pre-commit-claude-audit-$(date '+%Y-%m-%d').log"
 readonly KN_AUDIT_LOG_FILE
 
-readonly KN_APPROVAL_PHRASE='監査承認'
+readonly KN_APPROVAL_PHRASE='承認'
 readonly KN_APPROVAL_ALL_WORD='全件'
 # 承認は AI が書けないよう、ユーザーの入力で動くフックだけが書く。承認はセッションごとに分けて、リポジトリの外の一か所に置く。
 readonly KN_APPROVAL_DIR="${HOME}/.claude/kn-commit-audit-approvals"
@@ -357,19 +357,32 @@ kn_format_pending_findings() {
   jq -r '.entries[] | "- [指摘 \(.number)] \(.summary)"' "$(kn_build_pending_path "$1")"
 }
 
+# 入力の前後の空白を除き、全角の空白と数字を半角にした文字列を返す。引数は、入力。
+kn_normalize_approval_input() {
+  printf '%s' "$1" | jq -Rrs '("０９0" | explode) as [$wide_zero, $wide_nine, $zero]
+    | gsub("　"; " ")
+    | explode | map(if . >= $wide_zero and . <= $wide_nine then . - $wide_zero + $zero else . end) | implode
+    | gsub("^\\s+|\\s+$"; "")'
+}
+
+# 整えた入力の全体が「承認の言葉に、番号か全件が 0 個以上続く」書式なら 0 を返す。引数は、kn_normalize_approval_input の出力。
+kn_is_approval_input() {
+  [[ "$1" =~ ^${KN_APPROVAL_PHRASE}([[:space:]]+([0-9]+|${KN_APPROVAL_ALL_WORD}))*$ ]]
+}
+
 # ユーザーが承認の言葉に続けて入力した語を、承認する指摘の番号に直す。承認する番号を 1 行に 1 つ返して 0 を返す。承認として扱えない入力は、理由を返して 1 を返す。引数は、承認待ちの指摘の件数と、入力した語。
-# 全件か番号のどちらか一つだけを受け付け、承認の対象が一つに決まらない入力は、何も承認しない。
+# 語が無ければ全件とする。全件と番号を混ぜた入力のように、承認の対象が一つに決まらない入力は、何も承認しない。
 kn_parse_approval_selection() {
   local total="$1" word number
   shift
   local numbers=()
-  if [ "$#" -eq 0 ]; then
-    printf '承認する指摘の番号がありません。'
-    return 1
-  fi
   if [ "$total" -eq 0 ]; then
     printf '承認を待っている指摘がありません。'
     return 1
+  fi
+  if [ "$#" -eq 0 ]; then
+    seq 1 "$total"
+    return 0
   fi
   for word in "$@"; do
     if [ "$word" = "$KN_APPROVAL_ALL_WORD" ]; then
@@ -398,7 +411,7 @@ kn_parse_approval_selection() {
 
 # ユーザーの承認を求める AI への指示を返す。引数は、承認待ちの指摘の件数。
 kn_describe_approval_request() {
-  printf '承認待ちの指摘は %d 件です。次のとおりにしてください。\n- 指摘を、下の番号のまま、すべてユーザーに示す。各指摘は、対象箇所・指摘内容・指摘の理由・AI の見解と推奨する対応を、簡潔に示す。該当コード・規約の原文・設計上の論点は、ユーザーが求めたときだけ示す。\n- 承認する指摘は、ユーザーが AI ツールの入力欄に「%s 1 2」(番号を空白で区切る) か「%s %s」と入力して選ぶと伝える。AI が承認を記録することはできない。\n- 承認が済むまで再コミットしない。' "$1" "$KN_APPROVAL_PHRASE" "$KN_APPROVAL_PHRASE" "$KN_APPROVAL_ALL_WORD"
+  printf '承認待ちの指摘は %d 件です。次のとおりにしてください。\n- 指摘を、下の番号のまま、すべてユーザーに示す。各指摘は、対象箇所・指摘内容・指摘の理由・AI の見解と推奨する対応を、簡潔に示す。該当コード・規約の原文・設計上の論点は、ユーザーが求めたときだけ示す。\n- 承認する指摘は、ユーザーが AI ツールの入力欄に「%s」(全件) か「%s 1 2」(番号を空白で区切る) と入力して選ぶと伝える。AI が承認を記録することはできない。\n- 承認が済むまで再コミットしない。' "$1" "$KN_APPROVAL_PHRASE" "$KN_APPROVAL_PHRASE"
 }
 
 kn_build_attempt_count_path() {
