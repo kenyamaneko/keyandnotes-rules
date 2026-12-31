@@ -19,13 +19,14 @@ source "$COMMON_LIB" || reject "共有ロジック (${COMMON_LIB}) を読み込�
 input=$(cat)
 tool_name=$(printf '%s' "$input" | jq -er '.tool_name') || reject '入力の JSON からツールの名前を読めないため、操作を確かめられない。'
 
-# 予約したプロンプトと別の会話へのメッセージは、ユーザーの入力と同じフックを動かすため、再開と承認の言葉で始まる内容を拒否する。
+# 予約したプロンプトと別の会話へのメッセージは、ユーザーの入力と同じフックを動かすため、再開の言葉で始まる内容と、承認の書式の内容を拒否する。
 case "$tool_name" in
   CronCreate | ScheduleWakeup | SendMessage)
     text=$(printf '%s' "$input" | jq -r '(.tool_input.prompt // .tool_input.message // "") | tostring | gsub("^\\s+"; "")') \
       || reject '入力の JSON から送る内容を読めないため、操作を確かめられない。'
-    [[ "$text" == "${KN_AUDIT_RESUME_PHRASE}"* || "$text" == "${KN_APPROVAL_PHRASE}"* ]] || exit 0
-    reject "「${KN_AUDIT_RESUME_PHRASE}」と「${KN_APPROVAL_PHRASE}」で始まるプロンプトとメッセージは送れません。監査の再開と指摘の承認は、ユーザーが自分で入力します。"
+    approval_text=$(kn_normalize_approval_input "$text") || reject '送る内容を整えられないため、操作を確かめられない。'
+    [[ "$text" == "${KN_AUDIT_RESUME_PHRASE}"* ]] || kn_is_approval_input "$approval_text" || exit 0
+    reject "「${KN_AUDIT_RESUME_PHRASE}」で始まる内容と、指摘の承認の入力は、プロンプトやメッセージとして送れません。監査の再開と指摘の承認は、ユーザーが自分で入力します。"
     ;;
 esac
 
@@ -59,4 +60,4 @@ grep -qE \
   -e "$REDIRECTED_INPUT_SCRIPT_PATTERN" <<< "$target" \
   || exit 0
 
-reject "コミット前の監査の記録を操作することはできません。監査の再開と指摘の承認には、ユーザーが AI ツールの入力欄に「${KN_AUDIT_RESUME_PHRASE}」と入力するか、「${KN_APPROVAL_PHRASE}」に続けて指摘の番号か「${KN_APPROVAL_ALL_WORD}」を入力することが要ります。"
+reject "コミット前の監査の記録を操作することはできません。監査の再開と指摘の承認には、ユーザーが AI ツールの入力欄に「${KN_AUDIT_RESUME_PHRASE}」と入力するか、「${KN_APPROVAL_PHRASE}」(全件)、または「${KN_APPROVAL_PHRASE}」に続けて指摘の番号を入力することが要ります。"

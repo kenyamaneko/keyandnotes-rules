@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ユーザーが承認の言葉に続けて指摘の番号か全件を入力したら、その指摘の承認を記録して、承認した指摘をコミット前の監査が通せるようにする。
+# ユーザーが承認の言葉を入力したら、承認待ちの指摘の承認を記録して、承認した指摘をコミット前の監査が通せるようにする。承認の言葉だけなら全件、番号を続ければその番号の指摘を承認する。
 # AI が自分で承認できないようにするため、ユーザーの入力で動く UserPromptSubmit から呼ぶ。stdin の JSON を受け取り、標準出力に書いた文は AI に渡る。
 
 set -uo pipefail
@@ -18,8 +18,9 @@ source "$COMMON_LIB" || { printf '⚠️  record-finding-approval: 共有ロジ�
 
 input=$(cat)
 prompt=$(printf '%s' "$input" | kn_read_user_prompt) || fail '入力の JSON を読めない。'
-# 「${KN_APPROVAL_PHRASE} の仕組みは?」のような、承認の言葉で始まる普通の質問を、承認の入力として止めないため、入力全体が「承認の言葉に、番号か全件が 0 個以上続く」書式のときだけ承認の入力として扱う。番号を付け忘れた入力も承認の入力として扱い、番号の指定を求める。
-[[ "$prompt" =~ ^${KN_APPROVAL_PHRASE}([[:space:]]+([0-9]+|${KN_APPROVAL_ALL_WORD}))*$ ]] || exit 0
+prompt=$(kn_normalize_approval_input "$prompt") || fail '入力の文字列を整えられない。'
+# 「${KN_APPROVAL_PHRASE}の仕組みは?」のような、承認の言葉で始まる普通の質問を、承認の入力として止めないため、入力全体が承認の書式のときだけ承認の入力として扱う。
+kn_is_approval_input "$prompt" || exit 0
 selection_text="${prompt#"${KN_APPROVAL_PHRASE}"}"
 
 set -f
@@ -29,20 +30,24 @@ set +f
 
 session_key=$(kn_build_session_key "$input") || fail '入力の JSON に会話の ID (session_id) が無いため、承認を記録できない。'
 pending_path=$(kn_build_pending_path "$session_key")
-kn_has_pending_list "$session_key" \
-  || fail '承認を待っている指摘がありません。コミットをやり直して、監査の指摘を出してから入力してください。'
+# 承認の言葉は会話の返事にも使うため、承認待ちの指摘が無いときは、普通の会話として AI に渡す。
+kn_has_pending_list "$session_key" || exit 0
 pending=$(cat "$pending_path") || fail "承認待ちの指摘の一覧 (${pending_path}) を読めない。"
 
 # 承認する指摘が、承認を入力したときのステージ内容と違うものにならないよう、監査したリポジトリの今の HEAD とステージ内容が、指摘を出したときと同じかを確かめる。
 pending_git_dir=$(printf '%s' "$pending" | jq -er '.git_dir') || fail "承認待ちの指摘の一覧 (${pending_path}) の形式が違うため、承認を記録できない。"
+pending_head=$(printf '%s' "$pending" | jq -er '.head') || fail "承認待ちの指摘の一覧 (${pending_path}) の形式が違うため、承認を記録できない。"
+# ワークツリーが削除されたか HEAD が変わった一覧の指摘は、承認してコミットできないため、承認待ちが無いときと同じく、普通の会話として AI に渡す。
+[ -d "$pending_git_dir" ] || exit 0
 current_head=$(kn_read_head_commit --git-dir="$pending_git_dir") || fail "指摘を出したリポジトリ (${pending_git_dir}) の HEAD を読めないため、承認を記録できない。"
+[ "$current_head" = "$pending_head" ] || exit 0
 current_tree=$(unset GIT_INDEX_FILE; export GIT_DIR="$pending_git_dir"; kn_write_staged_tree) || fail "指摘を出したリポジトリ (${pending_git_dir}) のステージ内容を読めないため、承認を記録できない。"
-printf '%s' "$pending" | jq -e --arg head "$current_head" --arg tree "$current_tree" '.head == $head and .tree == $tree' >/dev/null \
-  || fail '指摘を出したあとに、ステージ内容か HEAD が変わったため、承認を記録しませんでした。コミットをやり直して、新しい指摘に対して入力してください。'
+printf '%s' "$pending" | jq -e --arg tree "$current_tree" '.tree == $tree' >/dev/null \
+  || fail '指摘を出したあとに、ステージ内容が変わったため、承認を記録しませんでした。コミットをやり直して、新しい指摘に対して入力してください。'
 
 total=$(printf '%s' "$pending" | jq -r '.entries | length')
 numbers=$(kn_parse_approval_selection "$total" ${words[@]+"${words[@]}"}) \
-  || fail "${numbers} 「${KN_APPROVAL_PHRASE} 1 2」か「${KN_APPROVAL_PHRASE} ${KN_APPROVAL_ALL_WORD}」の形で、承認待ちの指摘の番号 (1 から ${total}) を入力し直してください。何も承認していません。"
+  || fail "${numbers} 「${KN_APPROVAL_PHRASE}」(全件) か「${KN_APPROVAL_PHRASE} 1 2」の形で、承認待ちの指摘の番号 (1 から ${total}) を入力し直してください。何も承認していません。"
 
 # 一部だけが承認された状態を作らないため、すべての番号の指摘を読めてから記録する。
 approval_refs=()
