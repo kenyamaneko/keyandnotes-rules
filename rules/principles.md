@@ -54,7 +54,7 @@ ui-design.md は、画面を持つシステムを開発するときに限り、�
 - コードコメントを書くとき
 - 報告用の HTML を作るとき
 
-手順書・ADR・BDR・用語集を書くときと、ADR・BDR を提案するときは、document-types.md も読んで従う。
+手順書・ADR・BDR・用語集・README を書くときと、ADR・BDR を提案するときは、document-types.md も読んで従う。
 
 ## [base] 表記の対応表
 
