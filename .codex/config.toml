@@ -3,10 +3,11 @@ approval_policy = "on-request"
 approvals_reviewer = "user"
 
 [permissions.keyandnotes]
-description = "Key and Notes のルールの編集にはユーザーの承認が要る"
+description = "Key and Notes のルールと README の編集にはユーザーの承認が要る"
 extends = ":workspace"
 
 [permissions.keyandnotes.filesystem.":workspace_roots"]
 "rules" = "read"
 "local/rules" = "read"
 ".claude/rules" = "read"
+"README.md" = "read"
