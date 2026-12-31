@@ -102,6 +102,8 @@ ADR は設計とその目的が伝わるよう、シンプルに書く。
 
 ## README
 
+README は、新規開発のときに、ユーザーの許可を得て作る。
+
 README は keyandnotes-rules にある雛形から作る。
 
 README には、次の節だけを、この順に書く。
