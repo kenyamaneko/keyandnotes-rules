@@ -88,6 +88,9 @@
     "cicd.md": {
       "auditor": "infra"
     },
+    "cloud/cloudflare.md": {
+      "auditor": "infra"
+    },
     "cloud/google-cloud.md": {
       "auditor": "infra",
       "should_start": false
@@ -151,8 +154,7 @@
     "依存の向き": "system",
     "ログ": "coding",
     "変数宣言": "coding",
-    "Terraform 方針": "infra",
-    "Secret / 認証情報": "infra"
+    "Terraform 方針": "infra"
   },
   "language_reference_auditors": [
     "coding",
